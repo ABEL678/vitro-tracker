@@ -1144,8 +1144,9 @@ def _enrich_svok_excel(
         if found:
             sheet_name = found
         else:
-            st.error(f"Лист «{sheet_name}» не найден. Доступные листы: {', '.join(wb.sheetnames)}")
             # КОНТРАКТ: dict, не bytes. Вызывающий код читает result.get(...).
+            # st.error здесь недопустим: функция выполняется в рабочем
+            # потоке ThreadPoolExecutor (нет ScriptRunContext).
             return {"error": f"Лист «{sheet_name}» не найден. Доступные листы: {', '.join(wb.sheetnames)}"}
 
     ws = wb[sheet_name]
@@ -1173,8 +1174,8 @@ def _enrich_svok_excel(
             break
 
     if kit_col_num is None:
-        st.error("Не найдена колонка с шифрами (ожидался заголовок 'Шифр РД').")
-        # КОНТРАКТ: dict, не source_bytes.
+        # КОНТРАКТ: dict, не source_bytes; st.error в рабочем потоке
+        # недопустим — сообщение уходит в возвращаемом словаре.
         return {"error": "Не найдена колонка с шифрами (ожидался заголовок 'Шифр РД')."}
 
     # Последняя строка таблицы — по непустым шифрам РД (а не по max_row).
@@ -1756,8 +1757,12 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
     # Баг №6: отпечаток НЕ пересчитываем от пустого uploaded на повторном
     # рендере — если файл уже был (fingerprint_key в session_state есть),
     # оставляем прежний, иначе ключи кнопки разъедутся с ключом записи.
+    # НО только при отсутствующем файле: при реально загруженном новом
+    # файле отпечаток считается по его метаданным, иначе прежний
+    # отпечаток навсегда блокировал бы сброс состояния (payload/ошибка/
+    # листы) при смене файла — найдено живым прогоном AppTest (S6).
     stored_fp = st.session_state.get(fingerprint_key)
-    if stored_fp is not None:
+    if uploaded is None and stored_fp is not None:
         fingerprint = stored_fp
     if st.session_state.get(fingerprint_key) != fingerprint:
         for stale in (payload_key, name_key, error_key, sheets_key,
@@ -1845,7 +1850,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
                 with ThreadPoolExecutor(max_workers=1) as executor:
                     future = executor.submit(
                         enrich_with_merge_trim, source, sheet,
-                        sovr_data, is_xlsm, None)
+                        sovr_data, is_xlsm, None, progress)
                     warned = False
                     while not future.done():
                         time.sleep(0.5)
@@ -1874,6 +1879,30 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
             print(f"[enrich] итого обработчика: "
                   f"{time.perf_counter() - t_all:.2f} с", flush=True)
 
+        # Контракт результата (22.27): error → sheets → payload. Порядок
+        # именно такой: конкретная диагностика и список листов не должны
+        # проглатываться общей проверкой «нет payload» (регресс e8a275b:
+        # ветки error/sheets стояли после неё и были недостижимы).
+        if result and result.get("error"):
+            st.session_state[error_key] = result["error"]
+            try:
+                status.update(label="Ошибка", state="error")
+            except Exception:
+                pass
+            return
+        if result and result.get("sheets"):
+            # Лист не определён — ниже покажем список листов и отдельную
+            # кнопку, чтобы добавление запускалось осознанно.
+            st.session_state[sheets_key] = result["sheets"]
+            if not st.session_state.get(error_key):
+                st.session_state[error_key] = (
+                    "В файле не найден лист с шифрами РД, укажите лист")
+            try:
+                status.update(label="Ошибка", state="error")
+            except Exception:
+                pass
+            return
+
         # Пятый баг (UX): «Готово» без payload — не молчим.
         # result=None или пустой payload после «Готово» → явная ошибка,
         # статус «Ошибка», кнопка добавления остаётся доступной.
@@ -1886,17 +1915,6 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
                 pass
             return
 
-        if result and result.get("error"):
-            st.session_state[error_key] = result["error"]
-            return
-        if result and result.get("sheets"):
-            # Лист не определён — ниже покажем список листов и отдельную
-            # кнопку, чтобы добавление запускалось осознанно.
-            st.session_state[sheets_key] = result["sheets"]
-            if not st.session_state.get(error_key):
-                st.session_state[error_key] = (
-                    "В файле не найден лист с шифрами РД, укажите лист")
-            return
         payload = result.get("payload") if result else None
         if not payload:
             st.session_state[error_key] = (
@@ -1905,6 +1923,12 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
         st.session_state[payload_key] = payload
         st.session_state[name_key] = f"{_file_stem(filename)}_СО_ВОР.xlsx"
         st.session_state.pop(sheets_key, None)
+        # Контрольная проверка 22.28 (продолжение бага 6): без rerun кнопка
+        # скачивания не появится до следующего взаимодействия — локальная
+        # переменная payload прочитана ДО обработчика кнопки. rerun
+        # перерисовывает блок по session_state: кнопка скачивания сразу,
+        # кнопка «Добавить…» исчезает (payload уже есть).
+        st.rerun()
 
     payload = st.session_state.get(payload_key)
 
@@ -1913,8 +1937,9 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
     # кнопок «Добавить статусы СО и ВОР» на экране больше нет.
     # (Кнопка скачивания рендерится в начале add_statuses ДО guard'а,
     #  по session_state, поэтому после rerun/uploaded=None она не
-    #  пропадает — баг №6.)
-    if not payload and st.button(
+    #  пропадает — баг №6.) Без файла кнопка запуска не рисуется:
+    # обработчик add_statuses с uploaded=None молча выходит (guard).
+    if uploaded is not None and not payload and st.button(
         "📥 Добавить статусы СО и ВОР",
         width='stretch',
         key=f"{key_prefix}_add",
@@ -1925,12 +1950,31 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
         st.session_state.pop(f"{key_prefix}_sheet", None)
         add_statuses(None)
 
+    # Лист не определился автоматически (контракт 22.27, {"sheets": [...]}):
+    # выбор листа и кнопка добавления на выбранный лист. Блок восстановлен:
+    # в e8a275b он был удалён вместе с достижимостью состояния «sheets».
+    # После очистки загрузчика (uploaded=None) запуск обработки невозможен —
+    # файл для чтения отсутствует, поэтому блок рисуется только с файлом.
+    sheets = st.session_state.get(sheets_key) or []
+    if uploaded is not None and sheets:
+        sheet = st.selectbox(
+            "Лист файла",
+            sheets,
+            key=f"{key_prefix}_sheet",
+        )
+        if st.button(
+            "Добавить статусы на выбранный лист",
+            width='stretch',
+            key=f"{key_prefix}_apply",
+        ):
+            add_statuses(sheet)
+
     error = st.session_state.get(error_key)
     if error:
         st.error(error)
 
     if payload:
-        st.download_button(
+        downloaded = st.download_button(
             "📥 Скачать файл со статусами СО и ВОР",
             data=payload,
             file_name=st.session_state.get(name_key)
@@ -1940,6 +1984,17 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
             width='stretch',
             key=f"{key_prefix}_download",
         )
+        if downloaded:
+            # Аудит 22.27 (проблема 1): файл выгружен — очищаем загрузчик
+            # (ключ key_prefix) и весь след обработки в session_state,
+            # затем st.rerun(). Блок возвращается в исходное состояние
+            # без ручной перезагрузки страницы. Ветка была в патче
+            # 22.27, но в main не попала.
+            for stale in (key_prefix, payload_key, name_key, error_key,
+                          sheets_key, f"{key_prefix}_sheet",
+                          fingerprint_key):
+                st.session_state.pop(stale, None)
+            st.rerun()
 
 
 def _render_enrich_excel() -> None:
@@ -1971,7 +2026,17 @@ def _render_enrich_excel() -> None:
             uploaded = st.session_state.get("sovr_enrich_file")
 
     if uploaded is None or not hasattr(uploaded, "getvalue"):
-        return
+        # Баг №6 (ea44941): кнопка скачивания и сообщение об ошибке живут
+        # по session_state (отпечаток файла), а не по наличию файла в
+        # загрузчике — блок продолжает рисоваться и после очистки
+        # загрузчика. Запуск обработки при этом недоступен: файл для
+        # чтения отсутствует.
+        has_result = any(
+            st.session_state.get(f"sovr_enrich_file_{suffix}") is not None
+            for suffix in ("payload", "error", "sheets"))
+        if not has_result:
+            return
+        uploaded = None
 
     with col_dl:
         _render_enrich_download(

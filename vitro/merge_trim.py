@@ -33,6 +33,7 @@ vitro/merge_trim.py — патч 22.28: обрезка растянутых об
 import io
 import re
 import time
+import xml.etree.ElementTree as ET
 import zipfile
 from typing import List, Tuple
 
@@ -41,6 +42,45 @@ from openpyxl import load_workbook
 # Порог «существенно ниже последней строки данных»: объединение считается
 # растянутым, если его конец ниже last_data_row более чем на 1000 строк.
 _MERGE_TRIM_MARGIN = 1000
+
+# Namespace'ы OOXML для сопоставления листа и XML-части архива.
+_NS_MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+_NS_R = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+_NS_PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
+
+
+def _sheet_xml_part(src: zipfile.ZipFile, sheet_name) -> str | None:
+    """XML-часть архива (xl/worksheets/sheetN.xml) для листа sheet_name.
+
+    Сопоставление честное: workbook.xml (имя листа → r:id) →
+    workbook.xml.rels (r:id → target). Раньше брался ПЕРВЫЙ sheetN.xml:
+    в книге с несколькими листами обрезка и возврат объединений могли
+    попасть НЕ на тот лист (чужой лист терял объединения, данные листа
+    получал их со сдвигом). None — сопоставить не удалось (обрезку
+    тогда пропускаем — fallback на полный путь без правок архива).
+    """
+    if not sheet_name:
+        return None
+    try:
+        wb_root = ET.fromstring(src.read("xl/workbook.xml"))
+        rels_root = ET.fromstring(src.read("xl/_rels/workbook.xml.rels"))
+    except Exception:  # noqa: BLE001
+        return None
+    targets = {}
+    for rel in rels_root.iter(f"{_NS_PKG}Relationship"):
+        if str(rel.get("Type", "")).endswith("/worksheet"):
+            targets[rel.get("Id")] = rel.get("Target") or ""
+    rid = None
+    for sh in wb_root.iter(f"{_NS_MAIN}sheet"):
+        if sh.get("name") == sheet_name:
+            rid = sh.get(f"{_NS_R}id")
+            break
+    if rid is None or rid not in targets:
+        return None
+    target = targets[rid].lstrip("/")
+    if not target.startswith("xl/"):
+        target = "xl/" + target
+    return target if target in src.namelist() else None
 
 
 def _detect_sheet_name(source: bytes) -> str:
@@ -102,12 +142,21 @@ def _rebuild_merge_xml(refs: List[str]) -> str:
     return f'<mergeCells count="{len(refs)}">{body}</mergeCells>'
 
 
+_SHEET_MAX_ROW = 1048576  # предел строк листа Excel
+
+
 def _shift_merge_ref(ref: str, row_shift: int) -> str:
     """Сдвигает все строки в ref на row_shift (например A2020:T600000 →
-    A2021:T600001 при row_shift=1). Колонки не трогаем."""
+    A2021:T600001 при row_shift=1). Колонки не трогаем.
+
+    Строки не выходят за предел листа 1048576: объединение, растянутое
+    до конца листа (S2020:S1048576), после сдвига +1 зажимается снизу
+    (S2021:S1048576). Без зажима ref выходит за границу листа — вывод
+    не читается ни openpyxl, ни Excel (найдено живым прогоном 22.28).
+    """
     def _shift(m):
         col = m.group(1)
-        row = int(m.group(2)) + row_shift
+        row = min(int(m.group(2)) + row_shift, _SHEET_MAX_ROW)
         return f"{col}{row}"
     return re.sub(r"([A-Z]+)(\d+)", _shift, ref)
 
@@ -124,16 +173,14 @@ def _trim_stretched_merges(data: bytes) -> Tuple[bytes, List[str]]:
         src = zipfile.ZipFile(io.BytesIO(data))
         names = src.namelist()
         sheet_name = _detect_sheet_name(data)
-        # Ищем XML листа: xl/worksheets/sheetN.xml — по имени листа в
-        # workbook.xml не ходим (лишний парсинг), перебираем sheet*.xml
-        sheet_xml_name = None
-        for n in names:
-            if re.match(r"xl/worksheets/sheet\d+\.xml", n):
-                sheet_xml_name = n
-                break
+        # XML листа — строго по имени листа через workbook.xml → rels.
+        # Первый sheetN.xml в архиве может быть чужим листом.
+        sheet_xml_name = _sheet_xml_part(src, sheet_name)
         if sheet_xml_name is None:
-            print("[enrich] [TIMING] trim: XML листа не найден — fallback "
-                  f"за {time.perf_counter() - t0:.2f} с", flush=True)
+            print(f"[enrich] [TIMING] trim: лист «{sheet_name}» не "
+                  "сопоставлен с XML архива — обрезка пропущена "
+                  f"(полный путь без правок) за "
+                  f"{time.perf_counter() - t0:.2f} с", flush=True)
             return data, []
 
         sheet_xml = src.read(sheet_xml_name).decode("utf-8")
@@ -168,6 +215,13 @@ def _trim_stretched_merges(data: bytes) -> Tuple[bytes, List[str]]:
             _rebuild_merge_xml(kept),
             1,
         )
+        if new_xml == sheet_xml:
+            # Шаблон замены не совпал (нестандартное форматирование XML):
+            # молча вырезать объединения нельзя — работаем без обрезки.
+            print("[enrich] [TIMING] trim: замена mergeCells не "
+                  "применилась — обрезка пропущена, fallback на полный "
+                  "путь 22.27", flush=True)
+            return data, []
 
         out_buf = io.BytesIO()
         with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as dst:
@@ -191,7 +245,8 @@ def _trim_stretched_merges(data: bytes) -> Tuple[bytes, List[str]]:
         return data, []
 
 
-def _restore_trimmed_merges(result: bytes, trimmed_refs: List[str]) -> bytes:
+def _restore_trimmed_merges(result: bytes, trimmed_refs: List[str],
+                            sheet_name=None) -> bytes:
     """Шаг 3 патча 22.28: после wb.save дозаписать вырезанные объединения
     в XML того же листа со сдвигом +1 строка (шапка вставлена).
 
@@ -206,11 +261,13 @@ def _restore_trimmed_merges(result: bytes, trimmed_refs: List[str]) -> bytes:
     try:
         src = zipfile.ZipFile(io.BytesIO(result))
         names = src.namelist()
-        sheet_xml_name = None
-        for n in names:
-            if re.match(r"xl/worksheets/sheet\d+\.xml", n):
-                sheet_xml_name = n
-                break
+        sheet_xml_name = _sheet_xml_part(src, sheet_name)
+        if sheet_xml_name is None:
+            # Резерв: прежнее поведение — первая sheetN.xml в архиве.
+            for n in names:
+                if re.match(r"xl/worksheets/sheet\d+\.xml", n):
+                    sheet_xml_name = n
+                    break
         if sheet_xml_name is None:
             print("[enrich] [TIMING] restore: XML листа не найден — "
                   f"возврат без объединений за {time.perf_counter() - t0:.2f} с",
@@ -227,6 +284,10 @@ def _restore_trimmed_merges(result: bytes, trimmed_refs: List[str]) -> bytes:
             _rebuild_merge_xml(merged),
             1,
         )
+        if new_xml == sheet_xml:
+            print("[enrich] [TIMING] restore: замена mergeCells не "
+                  "применилась — возврат без изменений", flush=True)
+            return result
 
         out_buf = io.BytesIO()
         with zipfile.ZipFile(out_buf, "w", zipfile.ZIP_DEFLATED) as dst:
@@ -254,7 +315,8 @@ def _restore_trimmed_merges(result: bytes, trimmed_refs: List[str]) -> bytes:
 #  Обёртка конвейера (шаг 2 — существующий код 22.27 без изменений)
 # ---------------------------------------------------------------------------
 def enrich_with_merge_trim(source_bytes: bytes, sheet_name: str,
-                           sovr_data, is_xlsm: bool, wb=None) -> dict:
+                           sovr_data, is_xlsm: bool, wb=None,
+                           progress=None) -> dict:
     """Полный путь 22.28: обрезка → обогащение 22.27 → возврат объединений.
 
     КОНТРАКТ ВОЗВРАТА (ровно как у _enrich_pipeline 22.27, вызывающий код
@@ -270,8 +332,13 @@ def enrich_with_merge_trim(source_bytes: bytes, sheet_name: str,
 
     - keep_vba=False при чтении .xlsm (вход): vbaProject.bin не должен
       попасть в .xlsx-вывод (решение пользователя).
+
+    - ``progress`` — необязательный словарь-телеграф этапа (как в
+      _enrich_pipeline 22.27): статус в главном потоке живёт, а не
+      застывает на «Открываем файл…».
     """
-    from vitro.ui.so_vr import _enrich_svok_excel  # существующий код 22.27
+    from vitro.ui.so_vr import (  # существующий код 22.27
+        _detect_sheet_in_workbook, _enrich_svok_excel)
 
     # Шаг 1: обрезка (на копии, исходник не трогаем)
     t0 = time.perf_counter()
@@ -287,6 +354,22 @@ def enrich_with_merge_trim(source_bytes: bytes, sheet_name: str,
     if wb is None:
         wb = load_workbook(io.BytesIO(trimmed_source), read_only=False,
                            keep_vba=False, rich_text=False)
+
+    # Контрольная проверка 22.28: детект листа вернулся в контракт.
+    # e8a275b перевёл поток с _enrich_pipeline на эту обёртку, но детект
+    # (_find_kits_sheet по шапке «Шифр РД») потерялся: None уходил прямо
+    # в _enrich_svok_excel (fallback только по «свок» в имени листа), а
+    # обещанная докстрингом ветка {"sheets": […]} становилась
+    # недостижимой. Логика — ровно как в _enrich_pipeline 22.27.
+    if sheet_name is None:
+        sheet_name, sheets = _detect_sheet_in_workbook(wb)
+        if sheet_name is None and sheets:
+            return {"sheets": sheets}
+        sheet_name = sheet_name or "СВОК"
+
+    if progress is not None:
+        progress["stage"] = "Добавляем статусы СО и ВОР…"
+
     try:
         enriched = _enrich_svok_excel(trimmed_source, sheet_name, sovr_data,
                                       is_xlsm, wb=wb)
@@ -335,8 +418,8 @@ def enrich_with_merge_trim(source_bytes: bytes, sheet_name: str,
     # Шаг 3: возврат вырезанных объединений — ТОЛЬКО для успешного payload
     if isinstance(enriched, dict) and "payload" in enriched and trimmed_refs:
         t0 = time.perf_counter()
-        enriched["payload"] = _restore_trimmed_merges(enriched["payload"],
-                                                      trimmed_refs)
+        enriched["payload"] = _restore_trimmed_merges(
+            enriched["payload"], trimmed_refs, sheet_name)
         print(f"[enrich] [TIMING] restore: "
               f"{time.perf_counter() - t0:.2f} с", flush=True)
 
