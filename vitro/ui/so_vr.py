@@ -1116,22 +1116,17 @@ def _enrich_svok_excel(
     sovr_data: pd.DataFrame,
     is_xlsm: bool,
     wb=None,
-) -> bytes:
+) -> dict:
     """
     Обогащает пользовательский Excel (СВОК) колонками СО/ВР.
 
-    - Находит лист СВОК, шапку по "Шифр РД" в колонке C.
-    - Добавляет справа блок СО (5 колонок) и блок ВР (5 колонок).
-    - Двухэтажная шапка: строка с "СО" / "ВОР" (объединённые ячейки),
-      под ней — подколонки.
-    - Заполняет данные по complex из sovr_data.
-    - Учитывает "Не выдается" в колонке T файла для ВР.
-    - Сохраняет VBA для .xlsm.
+    КОНТРАКТ (ровно как у _enrich_pipeline 22.27, вызывающий код в
+    add_statuses читает result.get(...)):
+      - ошибка/лист не найден → {"error": "..."}  (НЕ source_bytes!)
+      - успех                 → {"payload": <bytes>, "sheet": <str>}
 
-    ``wb`` — уже открытый workbook (обычный режим, keep_vba по ``is_xlsm``),
-    чтобы не читать файл второй раз за нажатие. Функция его не закрывает:
-    это делает вызывающий. Если ``wb`` не передан, файл читается здесь
-    (совместимость со старыми вызовами).
+    bytes наружу не возвращаются никогда — иначе add_statuses падает на
+    result.get("error") (четвёртый баг) и «Готово» без кнопки (пятый баг).
     """
     if wb is None:
         from openpyxl import load_workbook
@@ -1150,7 +1145,8 @@ def _enrich_svok_excel(
             sheet_name = found
         else:
             st.error(f"Лист «{sheet_name}» не найден. Доступные листы: {', '.join(wb.sheetnames)}")
-            return source_bytes
+            # КОНТРАКТ: dict, не bytes. Вызывающий код читает result.get(...).
+            return {"error": f"Лист «{sheet_name}» не найден. Доступные листы: {', '.join(wb.sheetnames)}"}
 
     ws = wb[sheet_name]
 
@@ -1178,7 +1174,8 @@ def _enrich_svok_excel(
 
     if kit_col_num is None:
         st.error("Не найдена колонка с шифрами (ожидался заголовок 'Шифр РД').")
-        return source_bytes
+        # КОНТРАКТ: dict, не source_bytes.
+        return {"error": "Не найдена колонка с шифрами (ожидался заголовок 'Шифр РД')."}
 
     # Последняя строка таблицы — по непустым шифрам РД (а не по max_row).
     last_data_row = _last_data_row(ws, kit_col_num, kit_header_row + 1)
@@ -1324,7 +1321,10 @@ def _enrich_svok_excel(
     buf.seek(0)
     print(f"[enrich] сохранение результата: "
           f"{time.perf_counter() - _t_save:.2f} с", flush=True)
-    return buf.getvalue()
+    # КОНТРАКТ 22.27/22.28: возвращаем dict, НЕ bytes.
+    # bytes наружу → add_statuses падает на result.get("error") (баг 4)
+    # и «Готово» без кнопки (баг 5). Вызывающий код читает .get(...).
+    return {"payload": buf.getvalue(), "sheet": sheet_name}
 
 
 # ---------------------------------------------------------------------------
@@ -1765,7 +1765,14 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
         Тяжёлая часть (openpyxl) идёт в отдельном потоке: главный поток
         показывает этап и через 60 секунд выводит предупреждение, а не
         крутит бесконечный спиннер.
+
+        Guard на входе: любой холостой проход рендера (в т.ч. после
+        st.rerun() из ветки очистки 22.27) с uploaded=None обязан выйти
+        ДО первого обращения к session_state и до чтения файла.
         """
+        if uploaded is None:
+            return
+
         st.session_state.pop(error_key, None)
         st.session_state.pop(payload_key, None)
         t_all = time.perf_counter()
@@ -1784,6 +1791,8 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
         print(f"[enrich] файл: {filename} "
               f"({len(source) / 1048576:.1f} МБ), xlsm={is_xlsm}",
               flush=True)
+
+        from vitro.merge_trim import enrich_with_merge_trim
 
         t0 = time.perf_counter()
         try:
@@ -1805,8 +1814,8 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
             with st.status(initial_label, expanded=False) as status:
                 with ThreadPoolExecutor(max_workers=1) as executor:
                     future = executor.submit(
-                        _enrich_pipeline, source, is_xlsm, sheet,
-                        sovr_data, progress)
+                        enrich_with_merge_trim, source, sheet,
+                        sovr_data, is_xlsm, None)
                     warned = False
                     while not future.done():
                         time.sleep(0.5)
@@ -1821,7 +1830,12 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
                                 "минут; страницу не закрывайте.")
                         status.update(label=label)
                     result = future.result()
-                status.update(label="Готово", state="complete")
+                # ФАКТ 2: «Готово» ставится ТОЛЬКО при реально полученном
+                # payload; при таймауте/пустом результате — отдельный статус.
+                if result and result.get("payload"):
+                    status.update(label="Готово", state="complete")
+                else:
+                    status.update(label="Ещё обрабатывается…", state="running")
         except Exception as exc:  # noqa: BLE001
             st.session_state[error_key] = (
                 f"Не удалось добавить статусы СО и ВОР: {exc}")
@@ -1830,10 +1844,22 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
             print(f"[enrich] итого обработчика: "
                   f"{time.perf_counter() - t_all:.2f} с", flush=True)
 
-        if result.get("error"):
+        # Пятый баг (UX): «Готово» без payload — не молчим.
+        # result=None или пустой payload после «Готово» → явная ошибка,
+        # статус «Ошибка», кнопка добавления остаётся доступной.
+        if not result or not result.get("payload"):
+            st.session_state[error_key] = (
+                "Обработка завершилась с ошибкой — см. лог [enrich]")
+            try:
+                status.update(label="Ошибка", state="error")
+            except Exception:
+                pass
+            return
+
+        if result and result.get("error"):
             st.session_state[error_key] = result["error"]
             return
-        if result.get("sheets"):
+        if result and result.get("sheets"):
             # Лист не определён — ниже покажем список листов и отдельную
             # кнопку, чтобы добавление запускалось осознанно.
             st.session_state[sheets_key] = result["sheets"]
@@ -1841,7 +1867,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
                 st.session_state[error_key] = (
                     "В файле не найден лист с шифрами РД, укажите лист")
             return
-        payload = result.get("payload")
+        payload = result.get("payload") if result else None
         if not payload:
             st.session_state[error_key] = (
                 "Не удалось добавить статусы СО и ВОР: пустой результат.")
@@ -1865,20 +1891,6 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
         st.session_state.pop(sheets_key, None)
         st.session_state.pop(f"{key_prefix}_sheet", None)
         add_statuses(None)
-
-    sheets = st.session_state.get(sheets_key) or []
-    if sheets:
-        sheet = st.selectbox(
-            "Лист файла",
-            sheets,
-            key=f"{key_prefix}_sheet",
-        )
-        if st.button(
-            "Добавить статусы на выбранный лист",
-            width='stretch',
-            key=f"{key_prefix}_apply",
-        ):
-            add_statuses(sheet)
 
     error = st.session_state.get(error_key)
     if error:

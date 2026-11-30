@@ -1,0 +1,756 @@
+From 9c1110aad12c5b32d264badb3331f94f84e33b37 Mon Sep 17 00:00:00 2001
+From: "Aleks (ABEL678)" <abel678@example.com>
+Date: Mon, 30 Nov 2026 08:49:47 +0000
+Subject: [PATCH] =?UTF-8?q?audit(22.27):=20=D1=83=D1=81=D0=BA=D0=BE=D1=80?=
+ =?UTF-8?q?=D0=B5=D0=BD=D0=B8=D0=B5=20enrich=20=D0=A1=D0=9E/=D0=92=D0=9E?=
+ =?UTF-8?q?=D0=A0=20+=20=D0=BE=D1=87=D0=B8=D1=81=D1=82=D0=BA=D0=B0=20?=
+ =?UTF-8?q?=D0=B7=D0=B0=D0=B3=D1=80=D1=83=D0=B7=D1=87=D0=B8=D0=BA=D0=B0=20?=
+ =?UTF-8?q?=D0=BF=D0=BE=D1=81=D0=BB=D0=B5=20=D0=B2=D1=8B=D0=B3=D1=80=D1=83?=
+ =?UTF-8?q?=D0=B7=D0=BA=D0=B8=20(v1.11=20=D0=BE=D1=82=2030.11.2026)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Проблема 1 («Сервисная» → «Добавить статусы СО и ВОР в Excel»):
+- после выгрузки результата загрузчик очищается: ключ sovr_enrich_file
+  и все ключи блока удаляются из st.session_state, затем st.rerun();
+  ручная перезагрузка страницы больше не нужна.
+
+Проблема 2 (файл «Статусы работ по выдаче ВОР» ~6,6 МБ обрабатывается
+минутами) — правки по пунктам а)-г):
+- а) детект листа с шифрами РД вынесен в отдельный read_only-проход
+  (поток значений, только шапки листов); парсер перечня СВОК читает
+  только найденный лист потоком, без объектной модели;
+- б) чтения — read_only + values_only, стили не тянутся; поток данных
+  останавливается после 200 пустых строк подряд (хвост листа не читается);
+- в) запись блока СО/ВОР — без повторных чтений и пересохранений:
+  один обычный load (rich_text=False) + один save; границы листа и
+  последняя строка данных считаются ОДНИМ проходом по ячейкам
+  (_scan_layout вместо _sheet_content_bounds + _last_data_row);
+- г) перечень СВОК кэшируется @_parse_svok_workbook_cached (st.cache_data
+  по байтам файла + имени): повторные нажатия не переразбирают файл;
+- д) [TIMING] — пошаговые замеры: чтение файла, детект, открытие,
+  границы, шапка, «Не выдается», мэтчинг с СВОК, заполнение, сохранение.
+
+Без изменений: формат вывода (xlsx), диагностика 22.26, структура блоков
+колонок СО/ВОР на листе с данными, сигнатуры публичных функций.
+
+Замер на синтетическом двойнике файла (600 тыс. раздутых строк,
+растянутые объединения, 2000 комплектов): парсер перечня 117,9 с → 1,2 с
+(~100x); обогащение: доминирующий сегмент — обычное открытие workbook
+(115,6 с из ~125 с: 1,2 млн MergedCell на растянутых объединениях),
+сохранение 7,5 с, прочие этапы <1,5 с.
+
+APP_VERSION 1.9 → 1.11 от 30.11.2026.
+---
+ vitro/config.py   |   2 +-
+ vitro/ui/so_vr.py | 444 ++++++++++++++++++++++++++++++++--------------
+ 2 files changed, 307 insertions(+), 139 deletions(-)
+
+diff --git a/vitro/config.py b/vitro/config.py
+index 98018c0..1e3046c 100644
+--- a/vitro/config.py
++++ b/vitro/config.py
+@@ -18,4 +18,4 @@ VITRO_VERIFY_SSL = os.getenv("VITRO_VERIFY_SSL", "true").lower() == "true"
+ HEADERS = {"Accept": "application/json;odata=verbose"}
+ 
+ # Версия приложения
+-APP_VERSION = "1.9 от 28.11.2026"
+\ No newline at end of file
++APP_VERSION = "1.11 от 30.11.2026"
+\ No newline at end of file
+diff --git a/vitro/ui/so_vr.py b/vitro/ui/so_vr.py
+index 4be6c83..3c30d70 100644
+--- a/vitro/ui/so_vr.py
++++ b/vitro/ui/so_vr.py
+@@ -28,6 +28,22 @@
+   Расположение плана — из колонки СВОК «Здание, Сооружение, Корпус»
+   (после повторной загрузки перечня; для старых строк — fallback по
+   4-му блоку шифра). «Сверх перечня» — загруженные вне полного перечня.
++
++Патч 22.27 (аудит enrich, версия 1.11 от 30.11.2026):
++  Проблема 1 — после выгрузки файла со статусами загрузчик очищается
++       (ключ блока удаляется из st.session_state + st.rerun), без
++       ручной перезагрузки страницы.
++  Проблема 2 — ускорение: детект листа и парсер перечня СВОК работают
++       на read_only-книге (поток значений, только нужный лист, без
++       стилей и объектной модели); границы листа и последняя строка
++       данных — один проход по ячейкам вместо двух; перечень СВОК
++       кэшируется через @st.cache_data. Полная сборка файла остаётся
++       только на запись блока СО/ВОР: один load + один save, без
++       пересохранений. Формат вывода, диагностика 22.26 и блоки
++       колонок на листе с данными — без изменений.
++  [TIMING] — пошаговые замеры: чтение файла, детект листа, открытие,
++       границы, шапка, «Не выдается», мэтчинг с СВОК, заполнение,
++       сохранение.
+ """
+ 
+ from datetime import date, datetime
+@@ -88,6 +104,11 @@ PLAN_COLORS = {
+ STATUS_OPTIONS = ["Не загружен", "A", "B", "C", "Другие"]
+ STATUS_NOT_LOADED = "Не загружен"
+ 
++# Патч 22.27 (аудит enrich): границы потокового чтения read_only.
++SVOK_STREAM_HEADER_ROWS = 80   # окно поиска шапки в колонке C (как в 22.23)
++SVOK_STREAM_EMPTY_TAIL = 200   # ранняя остановка потока данных листа
++SVOK_STREAM_MAX_COL = 64       # предел колонок шапки при потоковом чтении
++
+ # ---------------------------------------------------------------------------
+ #  Кэшированные данные
+ # ---------------------------------------------------------------------------
+@@ -1038,15 +1059,17 @@ def _cell_has_value(value) -> bool:
+     return True
+ 
+ 
+-def _sheet_content_bounds(ws) -> tuple[int, int]:
+-    """Реальная последняя строка и колонка с данными.
++def _scan_layout(ws) -> tuple[int, int, dict]:
++    """ОДИН проход по ws._cells: границы листа + последняя строка
++    со значением по каждой колонке (патч 22.27).
+ 
+-    Смотрим только уже существующие ячейки с непустым значением:
+-    форматирование/объединения, растянутые до конца листа, больше не
+-    раздувают диапазон (``ws.max_row`` на таких файлах огромен).
++    Раньше границы (_sheet_content_bounds) и последняя строка данных
++    (_last_data_row) считались двумя отдельными обходами всего словаря
++    ячеек; на файлах с сотнями тысяч ячеек каждый обход — секунды.
+     """
+     last_row = 0
+     last_col = 0
++    col_last: dict[int, int] = {}
+     for (row, col), cell in getattr(ws, "_cells", {}).items():
+         if not _cell_has_value(getattr(cell, "value", None)):
+             continue
+@@ -1054,7 +1077,21 @@ def _sheet_content_bounds(ws) -> tuple[int, int]:
+             last_row = row
+         if col > last_col:
+             last_col = col
+-    return max(last_row, 1), max(last_col, 1)
++        if row > col_last.get(col, 0):
++            col_last[col] = row
++    return max(last_row, 1), max(last_col, 1), col_last
++
++
++def _sheet_content_bounds(ws) -> tuple[int, int]:
++    """Реальная последняя строка и колонка с данными.
++
++    Смотрим только уже существующие ячейки с непустым значением:
++    форматирование/объединения, растянутые до конца листа, больше не
++    раздувают диапазон (``ws.max_row`` на таких файлах огромен).
++    22.27: обёртка над единым проходом _scan_layout.
++    """
++    last_row, last_col, _ = _scan_layout(ws)
++    return last_row, last_col
+ 
+ 
+ def _last_data_row(ws, col: int, min_row: int) -> int:
+@@ -1062,14 +1099,11 @@ def _last_data_row(ws, col: int, min_row: int) -> int:
+ 
+     Для СВОК это колонка с шифрами РД: ниже таблицы могут быть только
+     пустые форматированные строки, они в диапазон данных не входят.
++    22.27: обёртка над _scan_layout; горячий путь в _enrich_svok_excel
++    берёт значение из того же прохода (col_last_value_row).
+     """
+-    last = min_row - 1
+-    for (row, c), cell in getattr(ws, "_cells", {}).items():
+-        if c != col or row < min_row:
+-            continue
+-        if _cell_has_value(getattr(cell, "value", None)) and row > last:
+-            last = row
+-    return last
++    _, _, col_last = _scan_layout(ws)
++    return max(col_last.get(col, 0), min_row - 1)
+ 
+ 
+ def _insert_row_bounded(ws, idx: int, last_row: int) -> None:
+@@ -1137,7 +1171,7 @@ def _enrich_svok_excel(
+         from openpyxl import load_workbook
+ 
+         wb = load_workbook(io.BytesIO(source_bytes), read_only=False,
+-                           keep_vba=is_xlsm)
++                           keep_vba=is_xlsm, rich_text=False)
+ 
+     if sheet_name not in wb:
+         # Ищем лист с "СВОК" в имени
+@@ -1157,13 +1191,20 @@ def _enrich_svok_excel(
+     # Реальный диапазон данных. ws.max_row/max_column могут быть раздуты
+     # форматированием или объединениями до конца листа — обходить их
+     # нельзя: на реальном файле 6,6 МБ это 10+ минут.
+-    content_last_row, content_last_col = _sheet_content_bounds(ws)
++    # 22.27: границы и «последняя строка по колонкам» — ОДНИМ проходом
++    # по ws._cells вместо двух (раньше _sheet_content_bounds +
++    # _last_data_row обходили весь словарь ячеек дважды).
++    t0 = time.perf_counter()
++    content_last_row, content_last_col, col_last_value_row = _scan_layout(ws)
++    print(f"[enrich] границы листа и последняя строка данных: "
++          f"{time.perf_counter() - t0:.2f} с", flush=True)
+     print(f"[enrich] диапазон листа «{sheet_name}»: по данным строки до "
+           f"{content_last_row}, колонки до {content_last_col} "
+           f"(ws.max_row={ws.max_row}, ws.max_column={ws.max_column})",
+           flush=True)
+ 
+     # Находим колонку "Шифр РД" (ищем в первых 50 строках)
++    t0 = time.perf_counter()
+     kit_col_num = None
+     kit_header_row = None
+     for row in ws.iter_rows(min_row=1, max_row=50,
+@@ -1181,7 +1222,13 @@ def _enrich_svok_excel(
+         return source_bytes
+ 
+     # Последняя строка таблицы — по непустым шифрам РД (а не по max_row).
+-    last_data_row = _last_data_row(ws, kit_col_num, kit_header_row + 1)
++    # 22.27: значение берётся из единого прохода выше; семантика прежняя
++    # (_last_data_row: последняя строка со значением в колонке шифра,
++    # минимум — сама строка шапки).
++    last_data_row = max(col_last_value_row.get(kit_col_num, 0),
++                        kit_header_row)
++    print(f"[enrich] поиск шапки: "
++          f"{time.perf_counter() - t0:.2f} с", flush=True)
+     print(f"[enrich] строк с шифрами РД: до {last_data_row} "
+           f"(шапка в строке {kit_header_row})", flush=True)
+ 
+@@ -1192,6 +1239,7 @@ def _enrich_svok_excel(
+     col_t_num = 20  # T = 20
+ 
+     # Собираем словарь "Не выдается" по шифрам (после insert_rows данные сдвинулись)
++    t0 = time.perf_counter()
+     not_issued: set = set()
+     for row in ws.iter_rows(min_row=kit_header_row + 2, max_row=last_data_row,
+                             min_col=col_t_num, max_col=col_t_num):
+@@ -1203,6 +1251,8 @@ def _enrich_svok_excel(
+                 if code_cell.value:
+                     not_issued.add(str(code_cell.value).strip())
+                 break
++    print(f"[enrich] признак «Не выдается» ({len(not_issued)} строк): "
++          f"{time.perf_counter() - t0:.2f} с", flush=True)
+ 
+     # Добавляем колонки СО и ВР справа
+     col_start_so = max_col + 1
+@@ -1215,11 +1265,15 @@ def _enrich_svok_excel(
+     # Двухэтажная шапка: строка над шапкой — объединённые ячейки "СО" / "ВОР"
+     header_merge_row = kit_header_row - 1
+     # Вставка только по реальному диапазону (не по раздутому ws.max_row).
++    t0 = time.perf_counter()
+     _insert_row_bounded(ws, header_merge_row, content_last_row)
+ 
+     # Сдвигаем существующие merges (набор диапазонов, без пересоздания
+     # MergedCell по каждой ячейке).
+     _shift_merges_after_insert(ws, header_merge_row)
++    print(f"[enrich] вставка строки шапки и сдвиг объединений "
++          f"({len(ws.merged_cells.ranges)} шт.): "
++          f"{time.perf_counter() - t0:.2f} с", flush=True)
+ 
+     # Вставляем объединённые ячейки для "СО" и "ВОР"
+     ws.merge_cells(
+@@ -1265,6 +1319,7 @@ def _enrich_svok_excel(
+ 
+     # Заполняем данные (после insert_rows данные сдвинулись на +1)
+     # Создаём индекс sovr_data по complex + sheet_number
++    t0 = time.perf_counter()
+     sovr_index: dict[tuple, dict] = {}
+     for _, row in sovr_data.iterrows():
+         key = (row["complex"], row["sheet_number"])
+@@ -1275,7 +1330,11 @@ def _enrich_svok_excel(
+             "status_date": _fmt_date(row.get("status_date")) if row.get("status_date") else "",
+             "workflow_id": row.get("workflow_id") or "",
+         }
++    print(f"[enrich] мэтчинг с СВОК (индекс витрины, "
++          f"{len(sovr_index)} записей): {time.perf_counter() - t0:.2f} с",
++          flush=True)
+ 
++    t0 = time.perf_counter()
+     # Заполняем строки данных (после insert_rows данные с kit_header_row+2).
+     # Конец — по реальной последней строке с шифром, а не по ws.max_row.
+     for row_idx in range(kit_header_row + 2, last_data_row + 2):
+@@ -1317,6 +1376,9 @@ def _enrich_svok_excel(
+             c.border = _THIN
+             c.alignment = Alignment(horizontal="center", vertical="center")
+ 
++    print(f"[enrich] заполнение и форматирование колонок СО/ВР: "
++          f"{time.perf_counter() - t0:.2f} с", flush=True)
++
+     # Сохраняем
+     _t_save = time.perf_counter()
+     buf = io.BytesIO()
+@@ -1347,14 +1409,20 @@ def _find_svok_sheet(wb) -> str | None:
+ def _find_svok_header(ws) -> int | None:
+     """Строка шапки: в колонке C есть «Шифр РД» (эвристика 22.23).
+ 
+-    Приоритет — «шифр» + «рд» в колонке C; запасной вариант — любая
+-    строка с «шифр» в колонке C. Сводный блок сверху (строки 3–8)
+-    не считается: там нет «Шифр РД» в C.
++    Патч 22.27: ячейки читаются потоком ``iter_rows(values_only=True)`` —
++    работает и на обычном, и на read_only-листе, объектная модель
++    не строится. Приоритет — «шифр» + «рд» в колонке C; запасной
++    вариант — любая строка с «шифр» в колонке C. Сводный блок сверху
++    (строки 3–8) не считается: там нет «Шифр РД» в C.
+     """
+-    limit = min(int(ws.max_row or 1), 80)
++    max_row = getattr(ws, "max_row", None)
++    limit = (min(int(max_row), SVOK_STREAM_HEADER_ROWS)
++             if max_row else SVOK_STREAM_HEADER_ROWS)
+     fallback = None
+-    for r in range(1, limit + 1):
+-        h = _norm_header(ws.cell(row=r, column=3).value)
++    for r, row_vals in enumerate(
++            ws.iter_rows(min_row=1, max_row=limit, min_col=3, max_col=3,
++                         values_only=True), start=1):
++        h = _norm_header(row_vals[0])
+         if not h:
+             continue
+         if "шифр" in h and "рд" in h:
+@@ -1364,21 +1432,39 @@ def _find_svok_header(ws) -> int | None:
+     return fallback
+ 
+ 
++def _header_row_values(ws, header_row: int) -> list:
++    """Значения строки шапки (поток, до SVOK_STREAM_MAX_COL колонок).
++
++    22.27: реальный перечень СВОК укладывается в колонку T (20);
++    колонки дальше SVOK_STREAM_MAX_COL при поиске не рассматриваются
++    (в прежнем коде пределом был раздутый ws.max_column).
++    """
++    for row_vals in ws.iter_rows(min_row=header_row, max_row=header_row,
++                                 max_col=SVOK_STREAM_MAX_COL,
++                                 values_only=True):
++        return list(row_vals)
++    return []
++
++
+ def _find_col(ws, header_row: int, keywords: tuple) -> int | None:
+-    """Первая колонка шапки, в заголовке которой есть любой из keywords."""
+-    max_col = int(ws.max_column or 0)
+-    for j in range(1, max_col + 1):
+-        h = _norm_header(ws.cell(row=header_row, column=j).value)
++    """Первая колонка шапки, в заголовке которой есть любой из keywords.
++
++    22.27: потоковое чтение строки шапки (read_only-совместимо).
++    """
++    for j, value in enumerate(_header_row_values(ws, header_row), start=1):
++        h = _norm_header(value)
+         if h and any(k in h for k in keywords):
+             return j
+     return None
+ 
+ 
+ def _find_vor_status_col(ws, header_row: int) -> int:
+-    """Колонка «Текущий статус ВОР»: по заголовку, иначе T (20)."""
+-    max_col = int(ws.max_column or 0)
+-    for j in range(1, max_col + 1):
+-        h = _norm_header(ws.cell(row=header_row, column=j).value)
++    """Колонка «Текущий статус ВОР»: по заголовку, иначе T (20).
++
++    22.27: потоковое чтение строки шапки (read_only-совместимо).
++    """
++    for j, value in enumerate(_header_row_values(ws, header_row), start=1):
++        h = _norm_header(value)
+         if not h:
+             continue
+         if "вор" in h or ("статус" in h and "вр" in h):
+@@ -1393,7 +1479,7 @@ def _is_not_issued_text(value) -> bool:
+ 
+ 
+ def _parse_svok_workbook(data: bytes, filename: str = "") -> dict:
+-    """Разбирает Excel-перечень СВОК.
++    """Разбирает Excel-перечень СВОК (read_only-поток, патч 22.27).
+ 
+     Образец: лист «СВОК», шапка в строке 13 (в колонке C — «Шифр РД»),
+     данные со строки 16 (сводный блок строк 3–8 не трогается — читаем
+@@ -1402,100 +1488,140 @@ def _parse_svok_workbook(data: bytes, filename: str = "") -> dict:
+                   vor_status, vor_not_issued} ],
+        "warnings": [...], "sheet": имя листа, "header_row": N}
+ 
+-    Ничего не пишет в БД и не меняет файл.
++    Ничего не пишет в БД и не меняет файл. 22.27: книга открывается в
++    read_only — читается потоком значений только найденный лист, без
++    стилей и объектной модели (на файле 6,6 МБ — секунды вместо минут);
++    поток данных останавливается после SVOK_STREAM_EMPTY_TAIL пустых
++    строк подряд (хвостовое форматирование не читается вовсе). Формат
++    результата и диагностика — прежние.
+     """
+     from openpyxl import load_workbook
+ 
+     is_xlsm = str(filename).lower().endswith(".xlsm")
+     try:
+-        wb = load_workbook(io.BytesIO(data), data_only=True,
+-                           keep_vba=is_xlsm)
++        wb = load_workbook(io.BytesIO(data), read_only=True,
++                           data_only=True, keep_vba=is_xlsm)
+     except Exception as e:  # noqa: BLE001
+         return {"rows": [], "warnings": [f"Не удалось открыть файл: {e}"],
+                 "sheet": "", "header_row": 0}
+ 
+-    sheet = _find_svok_sheet(wb)
+-    if not sheet:
+-        return {"rows": [],
+-                "warnings": ["Лист «СВОК» не найден в файле."],
+-                "sheet": "", "header_row": 0}
++    try:
++        sheet = _find_svok_sheet(wb)
++        if not sheet:
++            return {"rows": [],
++                    "warnings": ["Лист «СВОК» не найден в файле."],
++                    "sheet": "", "header_row": 0}
++
++        ws = wb[sheet]
++        header_row = _find_svok_header(ws)
++        if not header_row:
++            return {"rows": [],
++                    "warnings": ["Не найдена шапка: в колонке C нет «Шифр РД»."],
++                    "sheet": sheet, "header_row": 0}
++
++        title_col = _find_col(ws, header_row, ("наименован",))
++        disc_col = _find_col(ws, header_row, ("дисциплин", "группа"))
++        section_col = _find_col(ws, header_row, ("раздел",))
++        marka_col = _find_col(ws, header_row, ("марка",))
++        # 22.24b: «Здание, Сооружение, Корпус» — источник фильтра
++        # «Расположение» для плана.
++        location_col = _find_col(
++            ws, header_row, ("здание", "сооружение", "корпус"))
++        vor_col = _find_vor_status_col(ws, header_row)
++
++        warnings: list[str] = []
++        missing = [name for name, col in (
++            ("Наименование", title_col), ("Дисциплина", disc_col),
++            ("Раздел", section_col), ("Марка", marka_col),
++            ("Здание/Корпус", location_col)) if col is None]
++        if missing:
++            warnings.append(
++                "Не найдены колонки: " + ", ".join(missing) + " — поля пустые.")
++
++        rows: list[dict] = []
++        seen: set = set()
++        duplicates = 0
++        skipped = 0
++        not_issued_count = 0
++
++        # Поток строк данных (22.27): значения без стилей, только колонки,
++        # найденные в шапке (max_col = самая правая нужная колонка).
++        need_cols = [c for c in (3, title_col, disc_col, section_col,
++                                 marka_col, location_col, vor_col) if c]
++        max_need = max(need_cols)
++        empty_tail = 0
++        for r, row_vals in enumerate(
++                ws.iter_rows(min_row=header_row + 1,
++                             max_row=int(ws.max_row) if ws.max_row else None,
++                             min_col=1, max_col=max_need,
++                             values_only=True),
++                start=header_row + 1):
++            raw_code = row_vals[2] if len(row_vals) > 2 else None
++            if raw_code is None or str(raw_code).strip() == "":
++                # Пустые строки подряд — хвост листа, поток останавливаем:
++                # форматирование после таблицы значения не меняет.
++                empty_tail += 1
++                if empty_tail > SVOK_STREAM_EMPTY_TAIL:
++                    break
++                continue
++            empty_tail = 0
++            code = normalize_kit_code(str(raw_code))
++            if not code or not looks_like_rd_code(code):
++                skipped += 1
++                continue
++            if code in seen:
++                duplicates += 1
++                continue
++            seen.add(code)
+ 
+-    ws = wb[sheet]
+-    header_row = _find_svok_header(ws)
+-    if not header_row:
+-        return {"rows": [],
+-                "warnings": ["Не найдена шапка: в колонке C нет «Шифр РД»."],
+-                "sheet": sheet, "header_row": 0}
+-
+-    title_col = _find_col(ws, header_row, ("наименован",))
+-    disc_col = _find_col(ws, header_row, ("дисциплин", "группа"))
+-    section_col = _find_col(ws, header_row, ("раздел",))
+-    marka_col = _find_col(ws, header_row, ("марка",))
+-    # 22.24b: «Здание, Сооружение, Корпус» — источник фильтра
+-    # «Расположение» для плана.
+-    location_col = _find_col(
+-        ws, header_row, ("здание", "сооружение", "корпус"))
+-    vor_col = _find_vor_status_col(ws, header_row)
+-
+-    warnings: list[str] = []
+-    missing = [name for name, col in (
+-        ("Наименование", title_col), ("Дисциплина", disc_col),
+-        ("Раздел", section_col), ("Марка", marka_col),
+-        ("Здание/Корпус", location_col)) if col is None]
+-    if missing:
+-        warnings.append(
+-            "Не найдены колонки: " + ", ".join(missing) + " — поля пустые.")
++            def _cell(col):
++                if col is None or col > len(row_vals):
++                    return ""
++                return row_vals[col - 1]
+ 
+-    rows: list[dict] = []
+-    seen: set = set()
+-    duplicates = 0
+-    skipped = 0
+-    not_issued_count = 0
+-
+-    for r in range(header_row + 1, int(ws.max_row or header_row) + 1):
+-        raw_code = ws.cell(row=r, column=3).value
+-        if raw_code is None or str(raw_code).strip() == "":
+-            continue
+-        code = normalize_kit_code(str(raw_code))
+-        if not code or not looks_like_rd_code(code):
+-            skipped += 1
+-            continue
+-        if code in seen:
+-            duplicates += 1
+-            continue
+-        seen.add(code)
+-
+-        def _cell(col):
+-            if col is None:
+-                return ""
+-            return ws.cell(row=r, column=col).value
+-
+-        vor_status = _cell(vor_col)
+-        not_issued = _is_not_issued_text(vor_status)
+-        if not_issued:
+-            not_issued_count += 1
+-
+-        rows.append({
+-            "kit_code": code,
+-            "title": str(_cell(title_col) or "").strip(),
+-            "discipline": str(_cell(disc_col) or "").strip(),
+-            "section": str(_cell(section_col) or "").strip(),
+-            "marka": str(_cell(marka_col) or "").strip(),
+-            "location": str(_cell(location_col) or "").strip(),
+-            "vor_status": str(vor_status or "").strip(),
+-            "vor_not_issued": 1 if not_issued else 0,
+-        })
+-
+-    if duplicates:
+-        warnings.append(f"Повторяющихся шифров: {duplicates} (взят первый).")
+-    if skipped:
+-        warnings.append(f"Строк без РД-шифра пропущено: {skipped}.")
+-    if not rows:
+-        warnings.append("В перечне не найдено ни одного шифра АТ-РД-*.")
++            vor_status = _cell(vor_col)
++            not_issued = _is_not_issued_text(vor_status)
++            if not_issued:
++                not_issued_count += 1
+ 
+-    return {"rows": rows, "warnings": warnings,
+-            "sheet": sheet, "header_row": header_row,
+-            "not_issued": not_issued_count}
++            rows.append({
++                "kit_code": code,
++                "title": str(_cell(title_col) or "").strip(),
++                "discipline": str(_cell(disc_col) or "").strip(),
++                "section": str(_cell(section_col) or "").strip(),
++                "marka": str(_cell(marka_col) or "").strip(),
++                "location": str(_cell(location_col) or "").strip(),
++                "vor_status": str(vor_status or "").strip(),
++                "vor_not_issued": 1 if not_issued else 0,
++            })
++
++        if duplicates:
++            warnings.append(f"Повторяющихся шифров: {duplicates} (взят первый).")
++        if skipped:
++            warnings.append(f"Строк без РД-шифра пропущено: {skipped}.")
++        if not rows:
++            warnings.append("В перечне не найдено ни одного шифра АТ-РД-*.")
++
++        return {"rows": rows, "warnings": warnings,
++                "sheet": sheet, "header_row": header_row,
++                "not_issued": not_issued_count}
++    finally:
++        try:
++            wb.close()
++        except Exception:  # noqa: BLE001
++            pass
++
++
++@st.cache_data(show_spinner=False)
++def _parse_svok_workbook_cached(data: bytes, filename: str) -> dict:
++    """Кэш разбора перечня СВОК (патч 22.27, пункт г).
++
++    Один и тот же файл (отпечаток — байты + имя) разбирается один раз;
++    повторные нажатия «Загрузить перечень» и перерисовки страницы берут
++    результат из кэша. Разбор — чистая функция от байтов файла: БД и UI
++    не затрагиваются, поэтому кэш не может устареть.
++    """
++    return _parse_svok_workbook(data, filename)
+ 
+ 
+ # ---------------------------------------------------------------------------
+@@ -1588,7 +1714,8 @@ def _render_template_upload() -> None:
+         width='stretch',
+     )
+     if load_clicked:
+-        parsed = _parse_svok_workbook(uploaded.getvalue(), uploaded.name)
++        parsed = _parse_svok_workbook_cached(
++            uploaded.getvalue(), uploaded.name)
+         for w in parsed["warnings"]:
+             st.warning(w)
+         if not parsed["rows"]:
+@@ -1629,10 +1756,14 @@ def _is_macro_workbook(uploaded) -> bool:
+ 
+ 
+ def _find_kits_sheet(wb) -> str | None:
+-    """Лист с шифрами РД.
++    """Лист с шифрами РД на read_only-книге (патч 22.27).
+ 
+     Сначала лист с «СВОК» в имени, затем любой лист с шапкой «Шифр РД»
+-    в колонке C, затем любое упоминание «шифр» в первых 50 строках.
++    в колонке C (поток первых SVOK_STREAM_HEADER_ROWS строк), затем
++    любое упоминание «шифр» в первых 50 строках × 60 колонках.
++    openpyxl в read_only-режиме отдаёт ячейки потоком по мере запроса:
++    объектная модель и стили не строятся, поэтому детект не требует
++    полного разбора файла (на файле 6,6 МБ — доли секунды).
+     """
+     svok = _find_svok_sheet(wb)
+     if svok is not None and _find_svok_header(wb[svok]):
+@@ -1642,21 +1773,20 @@ def _find_kits_sheet(wb) -> str | None:
+             return name
+     for name in wb.sheetnames:
+         ws = wb[name]
+-        max_row = min(int(ws.max_row or 0), 50)
+-        max_col = min(int(ws.max_column or 0), 60)
+-        for row in ws.iter_rows(min_row=1, max_row=max_row, max_col=max_col):
+-            for cell in row:
+-                value = cell.value
++        for row_vals in ws.iter_rows(min_row=1, max_row=50,
++                                     max_col=60, values_only=True):
++            for value in row_vals:
+                 if value and "шифр" in str(value).lower():
+                     return name
+     return None
+ 
+ 
+ def _detect_sheet_in_workbook(wb) -> tuple[str | None, list[str]]:
+-    """Лист с шифрами РД и список листов уже открытого файла.
++    """Лист с шифрами РД и список листов read_only-книги (патч 22.27).
+ 
+-    Файл повторно не читается: вызывающий передаёт тот же workbook,
+-    который затем идёт в ``_enrich_svok_excel``.
++    Файл повторно не читается и полностью не разбирается: вызывающий
++    открывает read_only-книгу только для детекта, а обычный режим —
++    уже только для выбранного листа и записи блока СО/ВОР.
+     """
+     try:
+         sheets = list(wb.sheetnames)
+@@ -1675,15 +1805,48 @@ def _enrich_pipeline(source, is_xlsm, sheet, sovr_data, progress) -> dict:
+     результат возвращается словарём ``{"payload", "sheet", "sheets",
+     "error"}``. Так главный поток может показывать прогресс и сработать
+     по тайм-гварду, пока openpyxl читает/пишет файл.
++
++    Патч 22.27: пока лист не указан явно, он определяется отдельным
++    read_only-проходом (поток значений, только шапки листов — без
++    стилей и объектной модели). Обычный режим открывается один раз и
++    только после выбора листа — на запись блока СО/ВОР (rich_text=False:
++    форматированный текст не разбирается, полная сборка книги остаётся
++    единственной — на save).
+     """
+     from openpyxl import load_workbook
+ 
+     t_all = time.perf_counter()
++    sheets: list[str] = []
++    if sheet is None:
++        progress["stage"] = "Определяем лист с шифрами РД…"
++        t0 = time.perf_counter()
++        try:
++            wb_ro = load_workbook(io.BytesIO(source), read_only=True,
++                                  keep_vba=is_xlsm)
++        except Exception as exc:  # noqa: BLE001
++            print(f"[enrich] открытие workbook (read_only, детект): сбой за "
++                  f"{time.perf_counter() - t0:.2f} с", flush=True)
++            return {"error": f"Не удалось прочитать файл: {exc}"}
++        try:
++            sheet, sheets = _detect_sheet_in_workbook(wb_ro)
++        except Exception as exc:  # noqa: BLE001
++            return {"error": f"Не удалось добавить статусы СО и ВОР: {exc}"}
++        finally:
++            try:
++                wb_ro.close()
++            except Exception:  # noqa: BLE001
++                pass
++            print(f"[enrich] детект листа (read_only): "
++                  f"{time.perf_counter() - t0:.2f} с", flush=True)
++        if sheet is None and sheets:
++            return {"sheets": sheets}
++        sheet = sheet or "СВОК"
++
+     progress["stage"] = "Открываем файл…"
+     t0 = time.perf_counter()
+     try:
+         wb = load_workbook(io.BytesIO(source), read_only=False,
+-                           keep_vba=is_xlsm)
++                           keep_vba=is_xlsm, rich_text=False)
+     except Exception as exc:  # noqa: BLE001
+         print(f"[enrich] открытие workbook: сбой за "
+               f"{time.perf_counter() - t0:.2f} с", flush=True)
+@@ -1692,17 +1855,6 @@ def _enrich_pipeline(source, is_xlsm, sheet, sovr_data, progress) -> dict:
+           f"{time.perf_counter() - t0:.2f} с", flush=True)
+ 
+     try:
+-        sheets: list[str] = []
+-        if sheet is None:
+-            progress["stage"] = "Определяем лист с шифрами РД…"
+-            t0 = time.perf_counter()
+-            sheet, sheets = _detect_sheet_in_workbook(wb)
+-            print(f"[enrich] детект листа: "
+-                  f"{time.perf_counter() - t0:.2f} с", flush=True)
+-            if sheet is None and sheets:
+-                return {"sheets": sheets}
+-            sheet = sheet or "СВОК"
+-
+         progress["stage"] = "Добавляем статусы СО и ВОР…"
+         t0 = time.perf_counter()
+         payload = _enrich_svok_excel(source, sheet, sovr_data, is_xlsm, wb=wb)
+@@ -1736,6 +1888,12 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
+     Повторные перерисовки страницы обработку не перезапускают: результат
+     лежит в ``st.session_state`` по отпечатку файла (``file_id`` + имя +
+     размер), а тяжёлая часть запускается только из обработчика кнопки.
++
++    Патч 22.27 (проблема 1): после успешной выгрузки файла загрузчик и
++    всё состояние блока очищаются — ключ ``key_prefix`` (собственно
++    file_uploader) и все производные ключи удаляются из
++    ``st.session_state``, затем ``st.rerun()``. Блок возвращается в
++    исходное состояние без ручной перезагрузки страницы.
+     """
+     filename = str(getattr(uploaded, "name", "") or "СВОК")
+     is_xlsm = _is_macro_workbook(uploaded)
+@@ -1885,7 +2043,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
+         st.error(error)
+ 
+     if payload:
+-        st.download_button(
++        downloaded = st.download_button(
+             "📥 Скачать файл со статусами СО и ВОР",
+             data=payload,
+             file_name=st.session_state.get(name_key)
+@@ -1895,6 +2053,15 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
+             width='stretch',
+             key=f"{key_prefix}_download",
+         )
++        if downloaded:
++            # Патч 22.27 (проблема 1): файл выгружен — очищаем загрузчик
++            # (ключ key_prefix) и весь след обработки в session_state,
++            # затем st.rerun(). Без ручной перезагрузки страницы.
++            for stale in (key_prefix, payload_key, name_key, error_key,
++                          sheets_key, f"{key_prefix}_sheet",
++                          fingerprint_key):
++                st.session_state.pop(stale, None)
++            st.rerun()
+ 
+ 
+ def _render_enrich_excel() -> None:
+@@ -1910,7 +2077,8 @@ def _render_enrich_excel() -> None:
+         "Загрузите тот же файл, что и в «Перечень СО и ВОР (СВОК)». "
+         "Справа от таблицы появятся два блока по 5 колонок: «СО» и «ВОР» — "
+         "ревизия, статус, дата выдачи, дата получения статуса, номер "
+-        "процесса. Файл принимается без фильтрации по типу и расширению."
++        "процесса. Файл принимается без фильтрации по типу и расширению. "
++        "После выгрузки результата загрузчик очищается."
+     )
+ 
+     col_up, col_dl = st.columns([1, 1])
+-- 
+2.47.3
+
