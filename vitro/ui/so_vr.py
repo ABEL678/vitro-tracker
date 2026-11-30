@@ -1753,6 +1753,12 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
         filename,
         getattr(uploaded, "size", None),
     )
+    # Баг №6: отпечаток НЕ пересчитываем от пустого uploaded на повторном
+    # рендере — если файл уже был (fingerprint_key в session_state есть),
+    # оставляем прежний, иначе ключи кнопки разъедутся с ключом записи.
+    stored_fp = st.session_state.get(fingerprint_key)
+    if stored_fp is not None:
+        fingerprint = stored_fp
     if st.session_state.get(fingerprint_key) != fingerprint:
         for stale in (payload_key, name_key, error_key, sheets_key,
                       f"{key_prefix}_sheet"):
@@ -1769,7 +1775,31 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
         Guard на входе: любой холостой проход рендера (в т.ч. после
         st.rerun() из ветки очистки 22.27) с uploaded=None обязан выйти
         ДО первого обращения к session_state и до чтения файла.
+
+        ОТНОСИТЕЛЬНО guard'а: отрисовка кнопки скачивания вынесена в начало
+        функции (ДО guard) и зависит только от session_state[payload_key] —
+        после rerun с uploaded=None кнопка продолжает рисоваться по факту
+        наличия payload, а не по факту наличия файла в загрузчике.
         """
+        # Кнопка скачивания — ДО guard'а: после st.rerun() (22.27) uploaded
+        # бывает None, но payload уже лежит в session_state. Рендерим по
+        # наличию payload, имя берём из name_key (тоже session_state),
+        # от uploaded оно не зависит. Затем выходим — guard дальше только
+        # для пути запуска обработки.
+        existing_payload = st.session_state.get(payload_key)
+        if existing_payload is not None:
+            st.download_button(
+                "📥 Скачать файл со статусами СО и ВОР",
+                data=existing_payload,
+                file_name=st.session_state.get(name_key)
+                or f"{_file_stem(filename)}_СО_ВОР.xlsx",
+                mime=("application/vnd.openxmlformats-officedocument"
+                      ".spreadsheetml.sheet"),
+                width='stretch',
+                key=f"{key_prefix}_download",
+            )
+            return
+
         if uploaded is None:
             return
 
@@ -1881,6 +1911,9 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
     # Пока файл не обработан — одна кнопка запуска. После успешной
     # обработки показывается только кнопка скачивания: двух одинаковых
     # кнопок «Добавить статусы СО и ВОР» на экране больше нет.
+    # (Кнопка скачивания рендерится в начале add_statuses ДО guard'а,
+    #  по session_state, поэтому после rerun/uploaded=None она не
+    #  пропадает — баг №6.)
     if not payload and st.button(
         "📥 Добавить статусы СО и ВОР",
         width='stretch',
