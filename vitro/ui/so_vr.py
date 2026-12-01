@@ -1118,6 +1118,12 @@ def _enrich_svok_excel(
     wb=None,
 ) -> dict:
     """
+    УСТАРЕЛО (не используется UI): обогащение .xlsm через openpyxl
+    запрещено правилами проекта — пересборка книги ломает drawings,
+    tables и vbaProject.bin. Рабочий путь — ``vitro.xlsm_build``
+    (точечная правка sheetN.xml). Функция оставлена только для
+    совместимости со старыми тестами.
+
     Обогащает пользовательский Excel (СВОК) колонками СО/ВР.
 
     КОНТРАКТ (ровно как у _enrich_pipeline 22.27, вызывающий код в
@@ -1672,6 +1678,9 @@ def _detect_sheet_in_workbook(wb) -> tuple[str | None, list[str]]:
 def _enrich_pipeline(source, is_xlsm, sheet, sovr_data, progress) -> dict:
     """Тяжёлая часть «Добавить статусы СО и ВОР» в отдельном потоке.
 
+    УСТАРЕЛО (не вызывается): использует openpyxl-обогащение.
+    Рабочий путь — ``build_enriched_xlsm`` в ``_render_enrich_download``.
+
     Вызовов ``st`` здесь нет: этап пишется в ``progress["stage"]``, а
     результат возвращается словарём ``{"payload", "sheet", "sheets",
     "error"}``. Так главный поток может показывать прогресс и сработать
@@ -1724,15 +1733,35 @@ def _enrich_pipeline(source, is_xlsm, sheet, sovr_data, progress) -> dict:
     return {"payload": payload, "sheet": sheet}
 
 
+def _warn_builtin_conflicts(names) -> None:
+    """Предупреждение о пользовательском имени, дублирующем встроенное.
+
+    Обогащение workbook.xml не меняет (байт-в-байт), поэтому диалог Excel
+    можно убрать только в исходном файле — один раз через «Диспетчер имён».
+    """
+    for item in names or []:
+        st.warning(
+            f"В исходном файле есть пользовательское имя «{item['name']}» "
+            f"({item['scope']}), совпадающее со встроенным именем Excel. "
+            "Обогащение его не создаёт и не меняет: workbook.xml "
+            "переносится байт-в-байт. Excel при открытии может показывать "
+            "диалог «Имя не может совпадать со встроенным именем…». "
+            "Чтобы убрать диалог, удалите это имя один раз в Excel: "
+            f"Формулы → Диспетчер имён → «{item['name']}» → Удалить, "
+            "затем сохраните файл (обогащение это имя не добавляет)."
+        )
+
+
 def _render_enrich_download(uploaded, key_prefix: str) -> None:
     """Кнопка «Добавить статусы СО и ВОР» для загруженного файла.
 
     Если файл выбран — кнопка видна всегда. До нажатия файл не читается:
     определение листа с шифрами РД и добавление статусов выполняются
-    только в обработчике нажатия. Файл открывается ОДИН раз за нажатие:
-    тот же workbook идёт и в детект листа, и в ``_enrich_svok_excel``.
-    Любой сбой (чтение файла, детект листа, добавление статусов)
-    показывает сообщение, но кнопку не прячет.
+    только в обработчике нажатия. Тяжёлая часть — ``build_enriched_xlsm``
+    (точечная правка ТОЛЬКО sheetN.xml листа с таблицей, без openpyxl):
+    файл читается один раз, остальные части архива переносятся
+    байт-в-байт. Любой сбой (чтение файла, детект листа, добавление
+    статусов) показывает сообщение, но кнопку не прячет.
 
     Повторные перерисовки страницы обработку не перезапускают: результат
     лежит в ``st.session_state`` по отпечатку файла (``file_id`` + имя +
@@ -1744,6 +1773,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
     name_key = f"{key_prefix}_name"
     error_key = f"{key_prefix}_error"
     sheets_key = f"{key_prefix}_sheets"
+    names_key = f"{key_prefix}_names"
     fingerprint_key = f"{key_prefix}_fingerprint"
 
     # Новый файл — сохранённый результат, ошибка и список листов относятся
@@ -1765,7 +1795,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
     if uploaded is None and stored_fp is not None:
         fingerprint = stored_fp
     if st.session_state.get(fingerprint_key) != fingerprint:
-        for stale in (payload_key, name_key, error_key, sheets_key,
+        for stale in (payload_key, name_key, error_key, sheets_key, names_key,
                       f"{key_prefix}_sheet"):
             st.session_state.pop(stale, None)
         st.session_state[fingerprint_key] = fingerprint
@@ -1803,6 +1833,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
                 width='stretch',
                 key=f"{key_prefix}_download",
             )
+            _warn_builtin_conflicts(st.session_state.get(names_key))
             return
 
         if uploaded is None:
@@ -1827,7 +1858,22 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
               f"({len(source) / 1048576:.1f} МБ), xlsm={is_xlsm}",
               flush=True)
 
-        from vitro.merge_trim import enrich_with_merge_trim
+        # Имена книги: сообщаем о пользовательском имени, дублирующем
+        # встроенное (Excel показывает диалог «Имя не может совпадать…»).
+        # Обогащение workbook.xml не меняет — только предупреждаем.
+        from vitro.xlsm_defined_names import find_builtin_name_conflicts
+
+        try:
+            conflicts = find_builtin_name_conflicts(source)
+        except Exception:  # noqa: BLE001
+            conflicts = []
+        st.session_state[names_key] = conflicts
+        if conflicts:
+            print("[enrich] конфликт встроенных имён: "
+                  + ", ".join(f"{c['name']} ({c['scope']})" for c in conflicts),
+                  flush=True)
+
+        from vitro.xlsm_build import build_enriched_xlsm
 
         t0 = time.perf_counter()
         try:
@@ -1849,8 +1895,8 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
             with st.status(initial_label, expanded=False) as status:
                 with ThreadPoolExecutor(max_workers=1) as executor:
                     future = executor.submit(
-                        enrich_with_merge_trim, source, sheet,
-                        sovr_data, is_xlsm, None, progress)
+                        build_enriched_xlsm, source, sheet,
+                        sovr_data, is_xlsm)
                     warned = False
                     while not future.done():
                         time.sleep(0.5)
@@ -1921,7 +1967,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
                 "Не удалось добавить статусы СО и ВОР: пустой результат.")
             return
         st.session_state[payload_key] = payload
-        st.session_state[name_key] = f"{_file_stem(filename)}_СО_ВОР.xlsx"
+        st.session_state[name_key] = f"{_file_stem(filename)}_СО_ВОР.xlsm"
         st.session_state.pop(sheets_key, None)
         # Контрольная проверка 22.28 (продолжение бага 6): без rerun кнопка
         # скачивания не появится до следующего взаимодействия — локальная
@@ -1973,6 +2019,9 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
     if error:
         st.error(error)
 
+    names = st.session_state.get(names_key) or []
+    _warn_builtin_conflicts(names)
+
     if payload:
         downloaded = st.download_button(
             "📥 Скачать файл со статусами СО и ВОР",
@@ -1991,7 +2040,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
             # без ручной перезагрузки страницы. Ветка была в патче
             # 22.27, но в main не попала.
             for stale in (key_prefix, payload_key, name_key, error_key,
-                          sheets_key, f"{key_prefix}_sheet",
+                          sheets_key, names_key, f"{key_prefix}_sheet",
                           fingerprint_key):
                 st.session_state.pop(stale, None)
             st.rerun()
@@ -2001,9 +2050,10 @@ def _render_enrich_excel() -> None:
     """Добавление статусов СО и ВОР в пользовательский Excel.
 
     Поведение как в «Экспорте»: поле загрузки → сразу кнопка
-    «Добавить статусы СО и ВОР» → файл ``<имя>_СО_ВОР.xlsx``. До нажатия
+    «Добавить статусы СО и ВОР» → файл ``<имя>_СО_ВОР.xlsm``. До нажатия
     кнопки файл не читается; предпросмотра и предварительных проверок
-    нет; используется тот же ``_enrich_svok_excel``, что и раньше.
+    нет; используется ``build_enriched_xlsm`` (точечная правка XML листа,
+    без openpyxl).
     """
     st.markdown("#### ➕ Добавить статусы СО и ВОР в Excel")
     st.caption(
