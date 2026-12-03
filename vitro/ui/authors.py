@@ -19,6 +19,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import get_conn, update_category_safe
 from vitro._cache import versioned_cache
 from vitro.disciplines import discipline_name
@@ -890,7 +891,7 @@ def _fmt_dt(value) -> str:
 # ---------------------------------------------------------------------------
 #  Готовы к переводу в А
 # ---------------------------------------------------------------------------
-@st.cache_data(ttl=3600, show_spinner=False)
+@versioned_cache(3600)
 def _load_ready_for_a(
     disciplines: tuple = (),
     sections: tuple = (),
@@ -921,6 +922,7 @@ def _load_ready_for_a(
             FROM documents d
             JOIN comments c ON c.doc_id = d.id
             WHERE UPPER(d.status) IN ('B', 'C')
+              AND """ + exclusions.sql_keep_doc("d") + """
             GROUP BY d.id, d.complex, d.leaf, d.discipline, d.name, UPPER(d.status)
             HAVING COUNT(c.id) = SUM(CASE WHEN TRIM(c.status) IN ('Закрыто', 'Аннулировано')
                                           THEN 1 ELSE 0 END)

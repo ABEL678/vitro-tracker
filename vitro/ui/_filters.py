@@ -21,6 +21,7 @@ categories, search, export, plan).
 import pandas as pd
 import streamlit as st
 
+from vitro import exclusions
 from vitro.disciplines import GIS_DISCIPLINE, discipline_name
 from vitro.sqlite_db import get_conn
 
@@ -411,6 +412,72 @@ def apply_df_filters(df: pd.DataFrame,
 
 
 # ===========================================================================
+#  ИСКЛЮЧЁННЫЕ ЛИСТЫ (v1.5) — общая настройка всех вкладок
+# ===========================================================================
+def _on_exclusion_change(toggle_key: str) -> None:
+    """Сохранить настройку при переключении.
+
+    Вызывается Streamlit-колбэком ДО перерисовки страницы, поэтому
+    следующий рендер читает уже новое значение из БД — единый источник
+    для всех блоков фильтров и для кэшей.
+    """
+    user = st.session_state.get("user", "")
+    enabled = bool(st.session_state.get(toggle_key, False))
+    exclusions.save_rules(enabled, user)
+
+
+def _render_exclusion_control(key_prefix: str) -> None:
+    """Блок «Исключённые листы» в общем блоке фильтров.
+
+    Ключи виджетов — свои у каждого блока (префикс вкладки): на вкладке
+    «Авторы» Streamlit выполняет все под-вкладки сразу, и одинаковые
+    ключи дали бы DuplicateWidgetID. Значение при каждом рендере
+    берётся из БД (единая настройка), поэтому блоки не перезаписывают
+    друг друга и подхватывают изменение, сделанное другим пользователем.
+    """
+    rules = exclusions.load_rules()
+    enabled = bool(rules["enabled"])
+
+    toggle_key = f"{key_prefix}excl_zd"
+    # Значение виджета — из БД, ДО создания виджета.
+    st.session_state[toggle_key] = enabled
+
+    with st.container(border=True):
+        head_l, head_r = st.columns([3, 2])
+        with head_l:
+            st.markdown("**🚫 Исключённые листы**")
+            st.caption(
+                "Листы не входят ни в один подсчёт, статус комплекта "
+                "и экспорт — на всех вкладках. Данные в базе не "
+                "удаляются."
+            )
+        with head_r:
+            if enabled:
+                st.markdown(":red[**● Фильтр активен**]")
+            else:
+                st.caption("Фильтр выключен")
+
+        st.toggle(
+            "Исключать листы с суффиксом ЗД",
+            key=toggle_key,
+            on_change=_on_exclusion_change,
+            args=(toggle_key,),
+            help="Исключает листы, чей полный шифр оканчивается на "
+                 "ЗД.номер или ЗД-номер, включая многосоставные номера "
+                 "(ЗД.01, ЗД-02, ЗД.01.02, ЗД.01-1). Под правило не "
+                 "попадает только закладная деталь "
+                 f"{exclusions.ZD_EXCEPTION}.",
+        )
+
+        if enabled:
+            desc = exclusions.describe(rules)
+            st.caption(
+                f":red[**Активно:**] {desc}. Настройка хранится в базе "
+                "и действует для всех пользователей."
+            )
+
+
+# ===========================================================================
 #  ЕДИНЫЙ СТАНДАРТ ФИЛЬТРОВ (эталон — «Сводка по проекту»)
 # ===========================================================================
 def render_standard_filters(
@@ -555,6 +622,10 @@ def render_standard_filters(
             extra1 = row1_extra(c6, kits_t) or {}
             if extra1:
                 result["extra"].update(extra1)
+
+        # ------- Исключённые листы (общая настройка всех вкладок) -------
+        st.write("")
+        _render_exclusion_control(key_prefix)
 
         # ------- Ряд 2: статусы -------
         sel_remark_statuses = []

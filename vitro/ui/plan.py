@@ -134,6 +134,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import (
     get_conn,
     load_plan_kits,
@@ -269,9 +270,10 @@ def _vitro_sheet_counts() -> dict[str, int]:
     """
     with get_conn() as conn:
         rows = conn.execute("""
-            SELECT id, complex, sheet_number, status, status_date
-            FROM documents
+            SELECT id, complex, sheet_number, name, status, status_date
+            FROM documents d
             WHERE complex IS NOT NULL
+              AND """ + exclusions.sql_keep_doc("d") + """
         """).fetchall()
     counts: dict[str, int] = {}
     for r in dedup_document_rows([dict(x) for x in rows]):
@@ -312,8 +314,9 @@ def _vitro_pdf_complex_codes() -> frozenset[str]:
     with get_conn() as conn:
         rows = conn.execute("""
             SELECT complex, leaf
-            FROM documents
+            FROM documents d
             WHERE complex IS NOT NULL
+              AND """ + exclusions.sql_keep_doc("d") + """
         """).fetchall()
     return frozenset(
         str(r["complex"]).strip()
@@ -338,9 +341,10 @@ def _vitro_sheet_status_counts() -> dict[str, dict[str, int]]:
     """
     with get_conn() as conn:
         rows = conn.execute("""
-            SELECT id, complex, sheet_number, status, status_date
-            FROM documents
+            SELECT id, complex, sheet_number, name, status, status_date
+            FROM documents d
             WHERE complex IS NOT NULL
+              AND """ + exclusions.sql_keep_doc("d") + """
         """).fetchall()
     counts: dict[str, dict[str, int]] = {}
     for r in dedup_document_rows([dict(x) for x in rows]):
@@ -415,11 +419,12 @@ def _vitro_sheet_dates() -> dict[tuple[str, str], str]:
     with get_conn() as conn:
         rows = conn.execute("""
             SELECT complex, sheet_number, MAX(status_date) AS d
-            FROM documents
+            FROM documents d
             WHERE complex IS NOT NULL
               AND TRIM(COALESCE(sheet_number, '')) != ''
               AND status_date IS NOT NULL
               AND TRIM(COALESCE(status_date, '')) != ''
+              AND """ + exclusions.sql_keep_doc("d") + """
             GROUP BY complex, sheet_number
         """).fetchall()
     return {

@@ -57,8 +57,9 @@
   * normalize_kit_code(code) — каноническая форма шифра комплекта;
     публичная обёртка _norm_complex (патч 21).
   * get_kit_status(complex_code) — статус комплекта «A» / «B» / «C» /
-    «План (не загружен)» по последним ревизиям его листов из БД
-    (патч 21, подвкладка «Обновить статусы» вкладки «Экспорт»).
+    «Загружено в Витро» (только задания) / «План (не загружен)» по
+    последним ревизиям его листов из БД (патч 21, подвкладка
+    «Обновить статусы» вкладки «Экспорт»).
   * get_kit_statuses(codes) — батчевый вариант get_kit_status: один
     проход по БД на весь список шифров, codes=None → все комплекты
     базы (патч 21).
@@ -83,6 +84,8 @@ get_kit_revision_info берёт РЕВИЗИЮ (max по числовым зн�
 
 import re
 from datetime import date
+
+from vitro import exclusions
 
 # ---------------------------------------------------------------------------
 #  Нормализация значений
@@ -329,6 +332,11 @@ def dedup_document_rows(rows) -> list:
     между вариантами написания шифра (латиница/пробелы).
     Входные dict'ы не мутируются.
     """
+    # Единый фильтр «Исключённые листы» (v1.5): строки исключённых
+    # листов не участвуют ни в дедупликации, ни в дальнейших подсчётах.
+    # Данные в БД при этом не меняются.
+    rows = exclusions.filter_document_rows(rows)
+
     best: dict[tuple, dict] = {}
     annulled_keys: set[tuple] = set()
     for r in rows or []:
@@ -431,6 +439,20 @@ def sql_count_sheets(alias: str = "d") -> str:
 # что во всех вкладках (plan.py, export.py, Сводка).
 KIT_STATUS_NOT_LOADED = "План (не загружен)"
 
+# Лист-задание: «Поз. обознач.» / «Ном. лист» начинается с «ЗД».
+# Маркер — «ЗД» + граница (точка, цифра или конец строки): так ловятся
+# все реальные формы выгрузки — «ЗД.01-3», «ЗД.01», «ЗД.02.01»,
+# «ЗД.01-31.08», «ЗД1»…«ЗД6», голый «ЗД». «Зд-1-01» (закладная
+# деталь, НЕ задание) под шаблон не подпадает: после «ЗД» стоит
+# дефис. Листы-задания в статусе комплекта не участвуют.
+_TASK_SHEET_RE = re.compile(r"^ЗД(?:\.|\d|$)")
+
+# Комплект, состоящий ТОЛЬКО из листов-заданий, буквенного статуса
+# не получает, но документы в Витро у него есть — «Загружено в Витро»
+# (а не «План (не загружен)»). Константа живёт в базовом модуле,
+# UI импортирует её отсюда.
+KIT_STATUS_LOADED = "Загружено в Витро"
+
 # Статусы, НЕ влияющие на статус комплекта (правило 4):
 # «И» — информационный лист, «АННУЛИРОВАНО» — лист выведен из состава.
 _KIT_IGNORED_STATUSES = ("И", "АННУЛИРОВАНО")
@@ -478,6 +500,32 @@ def _kit_status_from_statuses(statuses) -> str:
     return "C"
 
 
+def _is_task_sheet(row) -> bool:
+    """True, если лист — задание: sheet_number начинается с «ЗД».
+
+    Нормализация та же, что у статусов: trim и верхний регистр (_s).
+    Шаблон — _TASK_SHEET_RE («ЗД» + точка/цифра/конец строки).
+    """
+    return bool(_TASK_SHEET_RE.match(_s(row.get("sheet_number")).upper()))
+
+
+def _kit_status_from_rows(rows) -> str:
+    """Статус комплекта по его уникальным листам (патч «ЗД»).
+
+    Листы-задания (sheet_number «ЗД…») в подсчёте буквенного статуса
+    НЕ участвуют: комплект набирает минимум по остальным листам
+    (правила 21 — _kit_status_from_statuses). Если кроме заданий
+    листов нет, буквенного статуса нет: комплект «Загружено в Витро»
+    (документы в базе есть), а не «План (не загружен)».
+    Пустой вход → «План (не загружен)».
+    """
+    rows = list(rows or [])
+    regular = [r for r in rows if not _is_task_sheet(r)]
+    if not regular:
+        return KIT_STATUS_LOADED if rows else KIT_STATUS_NOT_LOADED
+    return _kit_status_from_statuses(r.get("status") for r in regular)
+
+
 def _load_vitro_sheets_raw() -> list:
     """Строки documents (dict) для расчёта статусов комплектов.
 
@@ -495,7 +543,7 @@ def _load_vitro_sheets_raw() -> list:
 
     with get_conn() as conn:
         rows = conn.execute(
-            "SELECT id, complex, sheet_number, status, status_date, "
+            "SELECT id, complex, sheet_number, name, status, status_date, "
             "revision "
             "FROM documents "
             "WHERE complex IS NOT NULL"
@@ -529,10 +577,12 @@ def _group_sheets_by_complex(rows, include_invalid: bool = False) -> dict:
 def get_kit_status(complex_code: str) -> str:
     """Статус комплекта по последним ревизиям его листов (патч 21).
 
-    Возвращает «A», «B», «C» или «План (не загружен)» — правила в
-    шапке секции. Листы комплекта = unique_vitro_sheets (дедуп
-    ревизий, «липкое» аннулирование, нормализация шифров, отсечение
-    мусорных), отфильтрованные по каноническому шифру.
+    Возвращает «A», «B», «C», «Загружено в Витро» (комплект только из
+    листов-заданий) или «План (не загружен)» — правила в шапке секции
+    и _kit_status_from_rows. Листы комплекта = unique_vitro_sheets
+    (дедуп ревизий, «липкое» аннулирование, нормализация шифров,
+    отсечение мусорных), отфильтрованные по каноническому шифру;
+    листы-задания (sheet_number «ЗД…») в подсчёте не участвуют.
 
     Одиночный вызов делает полный срез documents (как все вкладки):
     для перечней из Excel использовать батчевый get_kit_statuses —
@@ -545,8 +595,7 @@ def get_kit_status(complex_code: str) -> str:
         r for r in unique_vitro_sheets(_load_vitro_sheets_raw())
         if str(r.get("complex") or "") == code
     ]
-    return _kit_status_from_statuses(
-        r.get("status") for r in kit_sheets)
+    return _kit_status_from_rows(kit_sheets)
 
 
 def get_kit_statuses(codes=None, include_invalid: bool = False) -> dict:
@@ -558,24 +607,21 @@ def get_kit_statuses(codes=None, include_invalid: bool = False) -> dict:
     шифры нормализуются, отсутствующие в Витро → «План (не загружен)»,
     пустые шифры в результат не включаются. Ключи результата —
     канонические шифры (normalize_kit_code), значения — «A» / «B» /
-    «C» / «План (не загружен)» — ровно то, что вернул бы
-    get_kit_status для каждого шифра (общее ядро правил).
+    «C» / «Загружено в Витро» / «План (не загружен)» — ровно то, что
+    вернул бы get_kit_status для каждого шифра (общее ядро правил,
+    _kit_status_from_rows: листы-задания не участвуют).
 
     include_invalid (патч 22.18) — не отсекать написания, не прошедшие
     is_valid_kit_code: нужен только диагностике экспорта (комплексы
     с текстовым хвостом). Публичное поведение по умолчанию не меняется.
     """
-    statuses_by_kit: dict = {
-        cx: [r.get("status") for r in rows]
-        for cx, rows in _group_sheets_by_complex(
-            _load_vitro_sheets_raw(),
-            include_invalid=include_invalid,
-        ).items()
-    }
-
+    rows_by_kit: dict = _group_sheets_by_complex(
+        _load_vitro_sheets_raw(),
+        include_invalid=include_invalid,
+    )
     result = {
-        cx: _kit_status_from_statuses(sts)
-        for cx, sts in statuses_by_kit.items()
+        cx: _kit_status_from_rows(rows)
+        for cx, rows in rows_by_kit.items()
     }
 
     if codes is None:

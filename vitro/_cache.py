@@ -54,20 +54,23 @@ def versioned_cache(ttl: int = 3600):
     """
     Замена @st.cache_data для загрузчиков, читающих БД:
     кэш автоматически сбрасывается при любом изменении данных,
-    в том числе сделанном другим процессом (синк).
+    в том числе сделанном другим процессом (синк), а также при
+    изменении настройки «Исключённые листы» (v1.5).
 
     Сохраняет .clear() для точечного сброса (используется в authors.py).
 
-    Технически: версия и идентификатор функции передаются АРГУМЕНТАМИ
-    кэшируемой функции-диспетчера — так они гарантированно входят в ключ
-    кэша Streamlit (аргументы с «_» не хэшируются, а одинаковые вложенные
-    функции без различающего аргумента конфликтуют за один ключ).
+    Технически: версия БД, отпечаток исключений и идентификатор
+    функции передаются АРГУМЕНТАМИ кэшируемой функции-диспетчера —
+    так они гарантированно входят в ключ кэша Streamlit (аргументы
+    с «_» не хэшируются, а одинаковые вложенные функции без
+    различающего аргумента конфликтуют за один ключ).
     """
     def deco(fn):
         fn_key = f"{fn.__module__}.{fn.__qualname__}#{id(fn)}"
         _REGISTRY[fn_key] = fn
 
-        def _dispatch(fn_key: str, ver: int, args: tuple, kwargs: tuple):
+        def _dispatch(fn_key: str, ver: int, excl_sig: tuple,
+                      args: tuple, kwargs: tuple):
             return _REGISTRY[fn_key](*args, **dict(kwargs))
 
         # уникальное имя — доп. защита от коллизий ключей
@@ -77,8 +80,10 @@ def versioned_cache(ttl: int = 3600):
 
         @functools.wraps(fn)
         def wrapper(*args, **kwargs):
+            from vitro.exclusions import signature as excl_signature
             kw = tuple(sorted(kwargs.items()))
-            return cached(fn_key, data_version(), args, kw)
+            return cached(fn_key, data_version(), excl_signature(),
+                          args, kw)
 
         wrapper.clear = cached.clear
         wrapper._versioned = True

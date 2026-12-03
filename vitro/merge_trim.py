@@ -353,7 +353,7 @@ def enrich_with_merge_trim(source_bytes: bytes, sheet_name: str,
     t0 = time.perf_counter()
     if wb is None:
         wb = load_workbook(io.BytesIO(trimmed_source), read_only=False,
-                           keep_vba=False, rich_text=False)
+                           keep_vba=True, rich_text=False)
 
     # Контрольная проверка 22.28: детект листа вернулся в контракт.
     # e8a275b перевёл поток с _enrich_pipeline на эту обёртку, но детект

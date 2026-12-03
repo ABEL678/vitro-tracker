@@ -28,6 +28,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import get_conn
 from vitro._cache import versioned_cache
 from vitro.sheets import unique_vitro_sheets
@@ -232,6 +233,8 @@ def _load_scale(disciplines: tuple = (),
         WHERE 1=1
     """
     params: list = []
+    # Единый фильтр исключённых листов (v1.5)
+    q += f" AND {exclusions.sql_keep_doc('d')}"
     if disciplines:
         q += f" AND d.discipline IN ({','.join('?' * len(disciplines))})"
         params += list(disciplines)
@@ -784,6 +787,8 @@ def _load_status_distribution_by_filter(filter_key: tuple) -> pd.DataFrame:
         WHERE 1=1
     """
     params: list = []
+    # Единый фильтр исключённых листов (v1.5)
+    q += f" AND {exclusions.sql_keep_doc('d')}"
     if disciplines:
         q += f" AND d.discipline IN ({','.join('?' * len(disciplines))})"
         params += list(disciplines)

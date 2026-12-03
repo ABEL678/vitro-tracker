@@ -33,6 +33,7 @@ EVENT_LABELS = {
     "sync_from_ui":   "Ручная (из Управления)",
     "sync_error":     "Ошибка синхронизации",
     "xlsx_generated": "Генерация XLSX",
+    "ui_exclusions":  "Изменение исключённых листов",
 }
 
 

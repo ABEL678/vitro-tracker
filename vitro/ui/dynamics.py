@@ -102,6 +102,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import get_conn
 from vitro._cache import versioned_cache
 from vitro.sheets import is_valid_kit_code, unique_vitro_sheets
@@ -180,6 +181,7 @@ def _load_weekly_stats(date_from: date, date_to: date) -> dict:
                                   THEN 1 ELSE 0 END), 0) AS cust_closed
             FROM comments c
             JOIN documents d ON c.doc_id = d.id
+            WHERE """ + exclusions.sql_keep_doc("d") + """
         """, (lo, to_exclusive) * 3).fetchone()
 
     # --- documents: единый стандарт «Плана выдачи» (без SQL COUNT) ---
@@ -329,7 +331,7 @@ def _build_filter_sql(disciplines: tuple, sections: tuple,
 # ---------------------------------------------------------------------------
 #  Потоки по месяцам
 # ---------------------------------------------------------------------------
-@st.cache_data(ttl=3600, show_spinner=False)
+@versioned_cache(3600)
 def _load_issue_stats(disciplines: tuple, sections: tuple,
                        kits: tuple, block_codes: tuple,
                        date_from: date, date_to: date,
@@ -342,6 +344,7 @@ def _load_issue_stats(disciplines: tuple, sections: tuple,
         FROM comments c
         JOIN documents d ON c.doc_id = d.id
         WHERE c.created IS NOT NULL AND c.created <> ''
+          AND {exclusions.sql_keep_doc('d')}
           {where}
         GROUP BY ym ORDER BY ym
     """
@@ -349,7 +352,7 @@ def _load_issue_stats(disciplines: tuple, sections: tuple,
         return pd.read_sql(q, conn, params=params)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@versioned_cache(3600)
 def _load_our_answers_stats(disciplines: tuple, sections: tuple,
                               kits: tuple, block_codes: tuple,
                               date_from: date, date_to: date,
@@ -373,6 +376,7 @@ def _load_our_answers_stats(disciplines: tuple, sections: tuple,
           AND c.status = 'Выполнено'
           AND COALESCE(UPPER(TRIM(d.status)), '')
               NOT IN ('A', 'АННУЛИРОВАНО')
+          AND {exclusions.sql_keep_doc('d')}
           {where}
         GROUP BY ym ORDER BY ym
     """
@@ -380,7 +384,7 @@ def _load_our_answers_stats(disciplines: tuple, sections: tuple,
         return pd.read_sql(q, conn, params=params)
 
 
-@st.cache_data(ttl=3600, show_spinner=False)
+@versioned_cache(3600)
 def _load_customer_closed_stats(disciplines: tuple, sections: tuple,
                                   kits: tuple, block_codes: tuple,
                                   date_from: date, date_to: date,
@@ -394,6 +398,7 @@ def _load_customer_closed_stats(disciplines: tuple, sections: tuple,
         JOIN documents d ON c.doc_id = d.id
         WHERE c.fix_date IS NOT NULL AND c.fix_date <> ''
           AND c.status = 'Закрыто'
+          AND {exclusions.sql_keep_doc('d')}
           {where}
         GROUP BY ym ORDER BY ym
     """
@@ -575,8 +580,9 @@ def _load_document_rows() -> pd.DataFrame:
         rows = conn.execute("""
             SELECT id, complex, discipline, section, status,
                    revision, status_date, sheet_number
-            FROM documents
+            FROM documents d
             WHERE complex IS NOT NULL
+              AND """ + exclusions.sql_keep_doc("d") + """
         """).fetchall()
 
     df = pd.DataFrame([dict(r) for r in rows])
@@ -689,9 +695,18 @@ def _load_plan(disciplines: tuple, sections: tuple,
             code_col = _code_column(_PLAN_DRAWINGS_TABLE)
             if code_col:
                 drawings_used = True
+                # Исключённые листы (v1.5) не должны увеличивать план.
+                dcols = [r[1] for r in conn.execute(
+                    f"PRAGMA table_info({_PLAN_DRAWINGS_TABLE})")]
+                plan_where = ""
+                if "sheet_no" in dcols and "title" in dcols:
+                    plan_where = (" WHERE "
+                                  + exclusions.sql_keep_plan(
+                                      "pd", complex_col=code_col))
                 for r in conn.execute(f"""
                         SELECT "{code_col}" AS code, COUNT(*) AS sheets
-                        FROM {_PLAN_DRAWINGS_TABLE}
+                        FROM {_PLAN_DRAWINGS_TABLE} pd
+                        {plan_where}
                         GROUP BY 1
                 """):
                     # Патч 15: нормализация — как у факта (_load_document_rows)
@@ -805,10 +820,12 @@ def _load_scope_codes(disciplines: tuple, sections: tuple) -> frozenset:
         where_parts.append(
             f"section IN ({','.join('?' * len(sections))})")
         params += list(sections)
-    where = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
+    # Единый фильтр исключённых листов (v1.5)
+    where_parts.append(exclusions.sql_keep_doc("d"))
+    where = f" WHERE {' AND '.join(where_parts)}"
     with get_conn() as conn:
         rows = conn.execute(
-            f"SELECT DISTINCT complex FROM documents{where}",
+            f"SELECT DISTINCT complex FROM documents d{where}",
             tuple(params),
         ).fetchall()
     return frozenset(r["complex"] for r in rows if r["complex"])
@@ -906,7 +923,8 @@ def _load_remark_scope(disciplines: tuple, sections: tuple,
                               THEN 1 ELSE 0 END), 0) AS no_status
         FROM comments c
         JOIN documents d ON c.doc_id = d.id
-        WHERE 1=1 {where}
+        WHERE 1=1
+          AND {exclusions.sql_keep_doc('d')} {where}
     """
     with get_conn() as conn:
         row = conn.execute(q, tuple(params)).fetchone()

@@ -22,6 +22,7 @@ import base64
 
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import init_db, get_conn
 from vitro.config import APP_VERSION
 from vitro.time_utils import fmt_msk
@@ -219,6 +220,24 @@ try:
     st.html(DATE_BAR_HTML)
 except AttributeError:
     st.markdown(DATE_BAR_HTML, unsafe_allow_html=True)
+
+# ---------------------------------------------------------------------------
+#  ГЛОБАЛЬНЫЙ ИНДИКАТОР «ИСКЛЮЧЁННЫЕ ЛИСТЫ»
+#  Настройка общая для всех вкладок, поэтому активный фильтр виден
+#  вверху страницы — даже если блок фильтров свёрнут.
+# ---------------------------------------------------------------------------
+try:
+    _excl_rules = exclusions.load_rules()
+except Exception:
+    _excl_rules = {"enabled": False}
+
+if _excl_rules.get("enabled"):
+    st.warning(
+        "🚫 Из учёта исключены листы с **суффиксом ЗД**: "
+        f"{exclusions.describe(_excl_rules)}. "
+        "Они не входят ни в один подсчёт, статус комплекта и экспорт. "
+        "Изменить — в блоке «Фильтры» любой вкладки."
+    )
 
 # ---------------------------------------------------------------------------
 #  ФУТЕР

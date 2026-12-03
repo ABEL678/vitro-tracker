@@ -19,6 +19,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import get_conn
 from vitro.workdays import add_workdays, parse_date, workdays_between
 from vitro.text_utils import clean_leaf_key
@@ -171,7 +172,13 @@ def _collapse_repeats(df: pd.DataFrame,
 #  Главный расчёт
 # ---------------------------------------------------------------------------
 @st.cache_data(ttl=3600, show_spinner=False)
-def _load_all_categorized() -> pd.DataFrame:
+def _load_all_categorized_data(excl_sig: tuple = ()) -> pd.DataFrame:
+    """Расчёт активных замечаний (внутренняя кэшируемая часть).
+
+    excl_sig — отпечаток настройки «Исключённые листы»; входит в ключ
+    кэша, поэтому смена фильтра сразу даёт новые цифры. Публичная
+    обёртка _load_all_categorized() сама подставляет текущий отпечаток.
+    """
     t0 = time.time()
 
     with get_conn() as conn:
@@ -182,6 +189,7 @@ def _load_all_categorized() -> pd.DataFrame:
                 c.category_user, c.category_version,
                 d.discipline, d.section, d.complex,
                 d.leaf AS sheet_raw,
+                d.sheet_number AS sheet_number,
                 d.name AS sheet_name,
                 d.status AS doc_status,
                 d.vitro_guid AS vitro_guid,
@@ -333,6 +341,7 @@ def _load_all_categorized() -> pd.DataFrame:
             "complex": r["complex"],
             "sheet": clean_leaf_key(r["sheet_raw"]),
             "sheet_raw": r["sheet_raw"],
+            "sheet_number": r["sheet_number"],
             "sheet_name": r["sheet_name"],
             "created": r["created"],
             "created_d": created,
@@ -361,7 +370,29 @@ def _load_all_categorized() -> pd.DataFrame:
     t2 = time.time()
     print(f"[TIMING] _load_all_categorized: обработка {t2 - t1:.1f} сек")
     print(f"[TIMING] _load_all_categorized: ИТОГО {t2 - t0:.1f} сек")
-    return pd.DataFrame(result)
+
+    df = pd.DataFrame(result)
+    if df.empty:
+        return df
+    # Единая точка исключения листов для ВСЕХ вкладок, читающих этот
+    # загрузчик (Сводка, Сроки, Авторы, Категории, Экспорт…).
+    return exclusions.filter_df(df, complex_col="complex",
+                                sheet_col="sheet_number",
+                                name_col="sheet_name")
+
+
+def _load_all_categorized() -> pd.DataFrame:
+    """Активные замечания с учётом текущей настройки исключений.
+
+    Настройка «Исключённые листы» сохраняется в БД; её отпечаток
+    передаётся в кэшируемую часть, поэтому после смены фильтра
+    Streamlit пересчитывает данные, а не отдаёт старые цифры.
+    """
+    return _load_all_categorized_data(exclusions.signature())
+
+
+# Совместимость: scripts/test_patch*.py вызывают .clear() у загрузчика.
+_load_all_categorized.clear = _load_all_categorized_data.clear
 
 
 # ---------------------------------------------------------------------------

@@ -26,6 +26,12 @@ load_dotenv(ROOT / ".env")
 DB_PATH = os.environ.get("SQLITE_PATH", "data/vitro.db")
 DB_FULL_PATH = ROOT / DB_PATH
 DB_FULL_PATH.parent.mkdir(parents=True, exist_ok=True)
+# TEMP системы может быть недоступен питону (EDR/controlled folder access):
+# перенаправляем временные файлы sqlite в каталог проекта.
+_TMP_DIR = ROOT / "data" / "_tmp"
+_TMP_DIR.mkdir(parents=True, exist_ok=True)
+os.environ["TEMP"] = str(_TMP_DIR)
+os.environ["TMP"] = str(_TMP_DIR)
 
 
 # ---------------------------------------------------------------------------
@@ -35,7 +41,14 @@ DB_FULL_PATH.parent.mkdir(parents=True, exist_ok=True)
 def get_conn():
     conn = sqlite3.connect(DB_FULL_PATH, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA temp_store = MEMORY")
     conn.execute("PRAGMA foreign_keys = ON")
+    # Единый фильтр исключённых листов (v1.5): SQL-функции для запросов,
+    # идущих мимо загрузчиков (см. vitro/exclusions.py). Регистрируются
+    # на каждом соединении; при пустых правилах SQL-условия = «1=1»,
+    # поэтому накладных расходов нет.
+    from vitro.exclusions import register_sql_functions
+    register_sql_functions(conn)
     try:
         yield conn
         conn.commit()
@@ -134,6 +147,21 @@ def init_db() -> None:
             new_cat    TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_users_activity_user ON users_activity(user);
+
+        -- Исключённые из трекинга листы (настройка UI, v1.5).
+        -- kind = 'sheet'       — номер листа («ЗД.01») или полный шифр
+        --                        листа («АТ-РД-ОВ2-С-00-ЗД.01»);
+        -- kind = 'name_prefix' — начало названия листа («Задание на»).
+        -- Хранится отдельно от documents/comments: исключение — только
+        -- фильтрация на чтении, данные не удаляются.
+        CREATE TABLE IF NOT EXISTS ui_exclusions (
+            id         INTEGER PRIMARY KEY AUTOINCREMENT,
+            kind       TEXT NOT NULL,
+            value      TEXT NOT NULL,
+            created_at TEXT,
+            created_by TEXT,
+            UNIQUE(kind, value)
+        );
 
         -- План выдачи комплектов (вкладка «План выдачи»)
         -- Ведомость основных комплектов: одна строка = один комплект.
@@ -251,6 +279,12 @@ def init_db() -> None:
         if "sheet_no" not in dr_cols:
             conn.execute("ALTER TABLE plan_drawings ADD COLUMN sheet_no TEXT")
 
+    # v1.5: старые правила исключений (sheet/name_prefix) заменяются
+    # одним суффиксным правилом «ЗД». Идемпотентно; вызывается после
+    # создания таблицы, отдельным соединением (вне текущей транзакции).
+    from vitro.exclusions import migrate_legacy_rules
+    migrate_legacy_rules()
+
 
 # ---------------------------------------------------------------------------
 #  Категоризация с оптимистичной блокировкой
@@ -350,6 +384,8 @@ def load_remarks_for_editor(disciplines=None, kits=None, sections=None,
     """
     import pandas as pd
 
+    from vitro import exclusions
+
     q = """
         SELECT c.id,
                d.discipline,
@@ -371,6 +407,9 @@ def load_remarks_for_editor(disciplines=None, kits=None, sections=None,
         WHERE 1=1
     """
     params: list = []
+
+    # Единый фильтр исключённых листов (v1.5)
+    q += f" AND {exclusions.sql_keep_doc('d')}"
 
     # Жёсткое ограничение: НИКОГДА не показываем Закрыто / Аннулировано
     q += " AND c.status NOT IN ('Закрыто', 'Аннулировано')"
@@ -584,7 +623,7 @@ def db_stats() -> dict:
         # шифров, поэтому «Листов РД» в Управлении расходилось
         # с «Планом выдачи».
         doc_rows = conn.execute(
-            "SELECT id, complex, sheet_number FROM documents "
+            "SELECT id, complex, sheet_number, name FROM documents "
             "WHERE complex IS NOT NULL"
         ).fetchall()
         return {
@@ -751,17 +790,26 @@ def load_plan_kits():
 
 
 def load_plan_drawings():
-    """Все позиции чертежей плана (без кэша)."""
+    """Все позиции чертежей плана (без кэша).
+
+    Исключённые листы (v1.5) отфильтровываются здесь — единая точка
+    для «Плана выдачи»: сводная таблица, детальный план и выгрузка
+    Excel получают уже очищенный набор. Сами plan_drawings не
+    изменяются.
+    """
     import pandas as pd
 
+    from vitro import exclusions
+
     with get_conn() as conn:
-        return pd.read_sql("""
+        df = pd.read_sql("""
             SELECT id, kit_code, sheet_no, title, discipline, section, qty,
                    planned_date, source, source_file,
                    uploaded_at, uploaded_by
             FROM plan_drawings
             ORDER BY kit_code, id
         """, conn)
+    return exclusions.filter_plan_df(df)
 
 
 def clear_plan() -> None:
@@ -924,8 +972,10 @@ def load_sovr_table():
     """
     import pandas as pd
 
+    from vitro import exclusions
+
     with get_conn() as conn:
-        return pd.read_sql("""
+        df = pd.read_sql("""
             SELECT s.complex, s.sheet_number, s.doc_id, s.status,
                    s.send_date, s.status_date, s.workflow_id,
                    s.revision, s.name, s.vitro_guid,
@@ -937,6 +987,9 @@ def load_sovr_table():
             LEFT JOIN documents d ON d.id = s.doc_id
             ORDER BY s.complex, s.sheet_number, s.status_date DESC
         """, conn)
+    # Исключённые листы (v1.5) не показываем и в витрине СО/ВР.
+    return exclusions.filter_df(df, complex_col="complex",
+                                sheet_col="sheet_number", name_col="name")
 
 
 # ---------------------------------------------------------------------------

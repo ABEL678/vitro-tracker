@@ -19,6 +19,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.formatting.rule import Rule
 from openpyxl.styles.differential import DifferentialStyle
 
+from vitro import exclusions
 from vitro.sqlite_db import get_conn
 from vitro.sheets import dedup_document_rows
 from vitro.disciplines import discipline_name
@@ -114,6 +115,11 @@ def load_all_data():
                FROM comments""")]
         complexes = [dict(r) for r in conn.execute(
             "SELECT code, name, discipline FROM complexes")]
+    # Единый фильтр исключённых листов (v1.5): генерация XLSX в
+    # «Управлении» тоже считается по очищенному набору. Сами данные
+    # в БД не меняются; замечания исключённых листов отсеиваются
+    # дальше по doc_to_complex.
+    documents = exclusions.filter_document_rows(documents)
     return {"documents": documents, "comments": comments, "complexes": complexes}
 
 

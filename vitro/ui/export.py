@@ -36,9 +36,11 @@ from openpyxl.utils import get_column_letter, range_boundaries
 import pandas as pd
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import get_conn
 from vitro._cache import versioned_cache
 from vitro.sheets import (
+    KIT_STATUS_LOADED,
     KIT_STATUS_NOT_LOADED,
     get_kit_revision_info,
     get_kit_statuses,
@@ -112,7 +114,7 @@ def _load_discipline_summary() -> pd.DataFrame:
     with get_conn() as conn:
         # ---- Листы: единый стандарт (дедуп + валидные шифры) ----
         docs = pd.read_sql("""
-            SELECT id, discipline, complex, sheet_number
+            SELECT id, discipline, complex, sheet_number, name
             FROM documents
             WHERE discipline IS NOT NULL
         """, conn)
@@ -130,6 +132,7 @@ def _load_discipline_summary() -> pd.DataFrame:
             FROM documents d
             LEFT JOIN comments c ON c.doc_id = d.id
             WHERE d.discipline IS NOT NULL
+              AND """ + exclusions.sql_keep_doc("d") + """
             GROUP BY d.discipline
         """, conn)
 
@@ -247,7 +250,8 @@ def _load_complex_summary() -> pd.DataFrame:
     with get_conn() as conn:
         # ---- Листы: дедуплицируются в pandas (нужен статус последней ревизии)
         docs = pd.read_sql("""
-            SELECT id, discipline, complex, status, sheet_number, status_date
+            SELECT id, discipline, complex, status, sheet_number, status_date,
+                   name
             FROM documents
             WHERE complex IS NOT NULL
         """, conn)
@@ -265,6 +269,7 @@ def _load_complex_summary() -> pd.DataFrame:
             FROM documents d
             LEFT JOIN comments c ON c.doc_id = d.id
             WHERE d.complex IS NOT NULL
+              AND """ + exclusions.sql_keep_doc("d") + """
             GROUP BY d.discipline, d.complex
         """, conn)
 
@@ -380,7 +385,7 @@ def _load_section_summary() -> pd.DataFrame:
     with get_conn() as conn:
         # ---- Листы: единый стандарт (дедуп + валидные шифры) ----
         docs = pd.read_sql("""
-            SELECT id, discipline, section, complex, sheet_number
+            SELECT id, discipline, section, complex, sheet_number, name
             FROM documents
             WHERE section IS NOT NULL AND section <> ''
         """, conn)
@@ -398,6 +403,7 @@ def _load_section_summary() -> pd.DataFrame:
             FROM documents d
             LEFT JOIN comments c ON c.doc_id = d.id
             WHERE d.section IS NOT NULL AND d.section <> ''
+              AND """ + exclusions.sql_keep_doc("d") + """
             GROUP BY d.discipline, d.section
         """, conn)
 
@@ -497,6 +503,9 @@ def _load_comments_filtered(query: str,
         WHERE 1=1
     """
     params: list = []
+
+    # Единый фильтр исключённых листов (v1.5)
+    q += f" AND {exclusions.sql_keep_doc('d')}"
 
     if query and query.strip():
         q += " AND LOWER(c.comment) LIKE LOWER(?)"
@@ -614,26 +623,33 @@ def _load_monthly_dynamics() -> pd.DataFrame:
     закрыто заказчиком.
     """
     with get_conn() as conn:
-        issue = pd.read_sql("""
-            SELECT substr(created, 1, 7) AS ym, COUNT(*) AS issued
-            FROM comments
-            WHERE created IS NOT NULL AND created <> ''
+        keep = exclusions.sql_keep_doc("d")
+        issue = pd.read_sql(f"""
+            SELECT substr(c.created, 1, 7) AS ym, COUNT(*) AS issued
+            FROM comments c
+            JOIN documents d ON d.id = c.doc_id
+            WHERE c.created IS NOT NULL AND c.created <> ''
+              AND {keep}
             GROUP BY ym
         """, conn)
 
-        our = pd.read_sql("""
-            SELECT substr(fix_date, 1, 7) AS ym, COUNT(*) AS our
-            FROM comments
-            WHERE fix_date IS NOT NULL AND fix_date <> ''
-              AND status = 'Выполнено'
+        our = pd.read_sql(f"""
+            SELECT substr(c.fix_date, 1, 7) AS ym, COUNT(*) AS our
+            FROM comments c
+            JOIN documents d ON d.id = c.doc_id
+            WHERE c.fix_date IS NOT NULL AND c.fix_date <> ''
+              AND c.status = 'Выполнено'
+              AND {keep}
             GROUP BY ym
         """, conn)
 
-        cust = pd.read_sql("""
-            SELECT substr(fix_date, 1, 7) AS ym, COUNT(*) AS cust
-            FROM comments
-            WHERE fix_date IS NOT NULL AND fix_date <> ''
-              AND status = 'Закрыто'
+        cust = pd.read_sql(f"""
+            SELECT substr(c.fix_date, 1, 7) AS ym, COUNT(*) AS cust
+            FROM comments c
+            JOIN documents d ON d.id = c.doc_id
+            WHERE c.fix_date IS NOT NULL AND c.fix_date <> ''
+              AND c.status = 'Закрыто'
+              AND {keep}
             GROUP BY ym
         """, conn)
 
@@ -678,6 +694,7 @@ def _load_lagging_complexes(limit: int = 50) -> pd.DataFrame:
             FROM documents d
             LEFT JOIN comments c ON c.doc_id = d.id
             WHERE d.complex IS NOT NULL
+              AND """ + exclusions.sql_keep_doc("d") + """
             GROUP BY d.complex, d.discipline
         """, conn)
 
@@ -950,12 +967,11 @@ KIT_STATUS_COL = "Статус комплекта"
 KIT_REVISION_COL = "Ревизия комплекта"
 KIT_REV_DATE_COL = "Дата ревизии"
 
-# Патч 22.18: статус сопоставленного комплекта, у которого в базе есть
-# документы, но статус листов A/B/C ранее не вычислялся (КСТ2 с
-# текстовым хвостом) либо это ГИС-комплект (приоритет 22.17).
-# Обычные АТ-комплекты со статусом листов сохраняют A/B/C (патч 21,
-# регресс test_patch22_3) — «нет регресса» из ТЗ 22.18.
-KIT_STATUS_LOADED = "Загружено в Витро"
+# KIT_STATUS_LOADED («Загружено в Витро») импортируется из vitro.sheets:
+# там же живут статусы A/B/C и правило «листы-задания не участвуют»
+# (_kit_status_from_rows). Значение статуса у сопоставленного комплекта,
+# у которого нет буквенного статуса: КСТ2 с текстовым хвостом (22.18),
+# ГИС-комплект (22.17) или комплект ТОЛЬКО из листов-заданий.
 
 # Стили патча 22 (согласованы): шапки трёх kit-колонок — светло-
 # голубая заливка D9E1F2; у всех ячеек таблицы тонкие границы
@@ -1017,8 +1033,10 @@ def _load_all_kit_statuses() -> dict:
 
     sheets.get_kit_statuses(None): unique_vitro_sheets (последние
     ревизии, «липкое» аннулирование, нормализация шифров) + правила
-    статусов патча 21. versioned_cache — сброс при синке, как у
-    остальных загрузчиков вкладки.
+    статусов патча 21; листы-задания («ЗД…») не участвуют, комплект
+    только из заданий → «Загружено в Витро» (патч «ЗД»).
+    versioned_cache — сброс при синке, как у остальных загрузчиков
+    вкладки.
     """
     return get_kit_statuses()
 
@@ -1105,7 +1123,9 @@ def _resolve_kit_codes(keys: tuple) -> dict:
       * сопоставился и есть документы:
           - ГИС-комплект → «Загружено в Витро» (приоритет 22.17);
           - обычный АТ со статусом листов A/B/C → этот статус
-            (патч 21, без регресса);
+            (патч 21, без регресса; листы-задания не учитываются);
+          - только листы-задания (буквенного статуса нет) →
+            «Загружено в Витро» (патч «ЗД»);
           - все листы «И»/аннулированы → «План (не загружен)»
             (правило 21 не меняем);
           - сопоставился только хелпером 22.15 (хвост/дробь) →
@@ -1150,6 +1170,10 @@ def _resolve_kit_codes(keys: tuple) -> dict:
             graded = [s for s in known if s in ("A", "B", "C")]
             if graded:
                 status = max(graded, key="ABC".index)
+            elif known and all(s == KIT_STATUS_LOADED for s in known):
+                # Комплект только из листов-заданий: буквенного статуса
+                # нет, но документы в Витро есть (патч «ЗД»).
+                status = KIT_STATUS_LOADED
             elif known:
                 # Все листы «И»/аннулированы — правило 21 (не регресс)
                 status = KIT_STATUS_NOT_LOADED
@@ -1351,10 +1375,11 @@ def _render_kit_status_update():
         "Загрузите перечень комплектов (Excel) — для каждого шифра "
         "подставятся «Статус комплекта», «Ревизия комплекта» и "
         "«Дата ревизии» по базе Витро. Статус: «A» / «B» / «C» — "
-        "известный статус листов комплекта; «Загружено в Витро» — "
-        "документы в базе есть, но комплекс сопоставлен по хвосту/"
-        "дроби (КСТ2, ГИС); «Передан (вне Витро)» — ГИС-комплект без "
-        "документов; «План (не загружен)» — нет ни в базе, ни вне Витро."
+        "минимум по листам комплекта (листы-задания «ЗД…» не "
+        "учитываются); «Загружено в Витро» — документы в базе есть, "
+        "но буквенного статуса нет (только задания, хвост/дробь КСТ2, "
+        "ГИС); «Передан (вне Витро)» — ГИС-комплект без документов; "
+        "«План (не загружен)» — нет ни в базе, ни вне Витро."
     )
 
     uploaded = st.file_uploader(

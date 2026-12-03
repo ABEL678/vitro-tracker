@@ -19,6 +19,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import (
     get_conn,
     load_remarks_for_editor,
@@ -139,11 +140,15 @@ def _load_categorization_progress() -> dict:
     left = total - done
 
     with get_conn() as conn:
+        # Исключённые листы (v1.5) не входят и в общие счётчики.
+        keep = exclusions.sql_keep_comment("c")
         closed = conn.execute(
-            "SELECT COUNT(*) FROM comments WHERE status = 'Закрыто'"
+            "SELECT COUNT(*) FROM comments c "
+            f"WHERE c.status = 'Закрыто' AND {keep}"
         ).fetchone()[0]
         annulled = conn.execute(
-            "SELECT COUNT(*) FROM comments WHERE status = 'Аннулировано'"
+            "SELECT COUNT(*) FROM comments c "
+            f"WHERE c.status = 'Аннулировано' AND {keep}"
         ).fetchone()[0]
 
     return {

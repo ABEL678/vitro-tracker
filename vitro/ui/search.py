@@ -16,6 +16,7 @@ from datetime import datetime
 import pandas as pd
 import streamlit as st
 
+from vitro import exclusions
 from vitro.sqlite_db import get_conn
 from vitro._cache import versioned_cache
 from vitro.ui._filters import (
@@ -51,9 +52,10 @@ STATUSES = [
 def _load_author_options() -> list[str]:
     with get_conn() as conn:
         return [r["author"] for r in conn.execute("""
-            SELECT DISTINCT author FROM comments
-            WHERE author IS NOT NULL AND author <> ''
-            ORDER BY author
+            SELECT DISTINCT c.author AS author FROM comments c
+            WHERE c.author IS NOT NULL AND c.author <> ''
+              AND """ + exclusions.sql_keep_comment("c") + """
+            ORDER BY c.author
         """)]
 
 
@@ -91,6 +93,9 @@ def _search_comments(query: str,
         WHERE 1=1
     """
     params: list = []
+
+    # Единый фильтр исключённых листов (v1.5)
+    q += f" AND {exclusions.sql_keep_doc('d')}"
 
     if query and query.strip():
         q += " AND LOWER(c.comment) LIKE LOWER(?)"
