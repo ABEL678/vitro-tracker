@@ -601,11 +601,11 @@ def _render_drilldown(df: pd.DataFrame, df_ours: pd.DataFrame):
         details, width='stretch', hide_index=True,
         height=500,
         column_config={
-            "Замечание": st.column_config.TextColumn(width="large"),
+            "Замечание": st.column_config.TextColumn(width=480),
             "Витро": st.column_config.LinkColumn(
                 "Витро",
                 display_text="🔗 Открыть",
-                width="small",
+                width=90,
                 help="Открыть замечание в Витро (подсветится на листе)",
             ),
         },
@@ -768,31 +768,32 @@ def _render_waiting_review():
         view_limited,
         column_config={
             "id": st.column_config.NumberColumn(
-                "ID", disabled=True, width="small"),
+                "ID", disabled=True, width=80),
             "customer_bucket": st.column_config.TextColumn(
-                "Бакет ожидания", disabled=True),
+                "Бакет ожидания", disabled=True, width=140),
             "discipline": st.column_config.TextColumn(
-                "Дисц.", disabled=True, width="small"),
+                "Дисц.", disabled=True, width=100),
             "complex": st.column_config.TextColumn(
-                "Комплект", disabled=True, width="medium"),
+                "Комплект", disabled=True, width=240),
             "sheet": st.column_config.TextColumn(
-                "Лист", disabled=True, width="medium"),
+                "Лист", disabled=True, width=180),
             "doc_status": st.column_config.TextColumn(
-                "Статус листа", disabled=True, width="small"),
+                "Статус листа", disabled=True, width=120),
             "comment": st.column_config.TextColumn(
-                "Замечание", disabled=True, width="large"),
-            "author": st.column_config.TextColumn("Автор", disabled=True),
+                "Замечание", disabled=True, width=520),
+            "author": st.column_config.TextColumn(
+                "Автор", disabled=True, width=170),
             "fix_date": st.column_config.TextColumn(
-                "Наш ответ", disabled=True, width="small"),
+                "Наш ответ", disabled=True, width=110),
             "days_waiting": st.column_config.NumberColumn(
-                "Ждём (р.д.)", disabled=True, width="small"),
+                "Ждём (р.д.)", disabled=True, width=100),
             "category": st.column_config.SelectboxColumn(
                 "Категория", options=CAT_OPTIONS_DISPLAY,
-                required=False),
+                required=False, width=200),
             "category_user": st.column_config.TextColumn(
-                "Кто", disabled=True, width="small"),
+                "Кто", disabled=True, width=110),
             "category_date": st.column_config.TextColumn(
-                "Когда", disabled=True, width="small"),
+                "Когда", disabled=True, width=110),
             "category_version": None,
         },
         disabled=["id", "customer_bucket", "discipline", "complex", "sheet",
@@ -1030,14 +1031,14 @@ def _render_ready_for_a():
         display,
         width='stretch', hide_index=True, height=600,
         column_config={
-            "Шифр комплекта": st.column_config.TextColumn(width="medium"),
-            "Шифр листа": st.column_config.TextColumn(width="medium"),
-            "Название": st.column_config.TextColumn(width="large"),
-            "Дисциплина": st.column_config.TextColumn(width="small"),
-            "Статус листа": st.column_config.TextColumn(width="small"),
-            "Всего замечаний": st.column_config.NumberColumn(width="small"),
-            "Закрыто/аннулировано": st.column_config.NumberColumn(width="small"),
-            "Последнее изменение": st.column_config.TextColumn(width="small"),
+            "Шифр комплекта": st.column_config.TextColumn(width=240),
+            "Шифр листа": st.column_config.TextColumn(width=220),
+            "Название": st.column_config.TextColumn(width=420),
+            "Дисциплина": st.column_config.TextColumn(width=110),
+            "Статус листа": st.column_config.TextColumn(width=120),
+            "Всего замечаний": st.column_config.NumberColumn(width=110),
+            "Закрыто/аннулировано": st.column_config.NumberColumn(width=130),
+            "Последнее изменение": st.column_config.TextColumn(width=150),
         },
     )
 
@@ -1328,16 +1329,16 @@ def _render_customer_a_annulled():
         table,
         width='stretch', hide_index=True, height=600,
         column_config={
-            "Группа": st.column_config.TextColumn(width="medium"),
-            "ID": st.column_config.NumberColumn(width="small"),
-            "Комплект": st.column_config.TextColumn(width="medium"),
-            "Лист": st.column_config.TextColumn(width="medium"),
-            "Замечание": st.column_config.TextColumn(width="large"),
-            "Статус замечания": st.column_config.TextColumn(width="small"),
-            "Статус листа": st.column_config.TextColumn(width="small"),
-            "Автор": st.column_config.TextColumn(width="medium"),
-            "Создано": st.column_config.TextColumn(width="small"),
-            "Наш ответ": st.column_config.TextColumn(width="small"),
+            "Группа": st.column_config.TextColumn(width=160),
+            "ID": st.column_config.NumberColumn(width=80),
+            "Комплект": st.column_config.TextColumn(width=240),
+            "Лист": st.column_config.TextColumn(width=180),
+            "Замечание": st.column_config.TextColumn(width=480),
+            "Статус замечания": st.column_config.TextColumn(width=140),
+            "Статус листа": st.column_config.TextColumn(width=120),
+            "Автор": st.column_config.TextColumn(width=170),
+            "Создано": st.column_config.TextColumn(width=120),
+            "Наш ответ": st.column_config.TextColumn(width=120),
         },
     )
 
@@ -1464,12 +1465,12 @@ def _render_closed_comments_registry(df_sheets: pd.DataFrame):
         display,
         width='stretch', hide_index=True, height=500,
         column_config={
-            "Шифр комплекта": st.column_config.TextColumn(width="medium"),
-            "Шифр листа": st.column_config.TextColumn(width="medium"),
-            "Название": st.column_config.TextColumn(width="medium"),
-            "Статус замечания": st.column_config.TextColumn(width="small"),
-            "Текст замечания": st.column_config.TextColumn(width="large"),
-            "Дата изменения": st.column_config.TextColumn(width="small"),
+            "Шифр комплекта": st.column_config.TextColumn(width=240),
+            "Шифр листа": st.column_config.TextColumn(width=220),
+            "Название": st.column_config.TextColumn(width=400),
+            "Статус замечания": st.column_config.TextColumn(width=150),
+            "Текст замечания": st.column_config.TextColumn(width=480),
+            "Дата изменения": st.column_config.TextColumn(width=130),
         },
     )
 

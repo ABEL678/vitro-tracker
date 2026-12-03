@@ -363,7 +363,7 @@ def _render_analysis():
             hide_index=True,
             column_config={
                 "Категория": st.column_config.TextColumn(
-                    "Категория", width="large"),
+                    "Категория", width=400),
             },
         )
     else:
@@ -570,34 +570,37 @@ def _render_editor():
         view,
         column_config={
             "id":               st.column_config.NumberColumn(
-                                    "ID", disabled=True, width="small"),
+                                    "ID", disabled=True, width=80),
             "discipline":       st.column_config.TextColumn(
-                                    "Дисциплина", disabled=True, width="small"),
+                                    "Дисциплина", disabled=True, width=110),
             "section":          st.column_config.TextColumn(
-                                    "Раздел", disabled=True, width="small"),
+                                    "Раздел", disabled=True, width=100),
             "complex":          st.column_config.TextColumn(
-                                    "Комплект", disabled=True, width="medium"),
+                                    "Комплект", disabled=True, width=240),
             "sheet":            st.column_config.TextColumn(
-                                    "Лист", disabled=True, width="medium"),
+                                    "Лист", disabled=True, width=180),
             "sheet_name":       st.column_config.TextColumn(
-                                    "Название листа", disabled=True, width="large"),
+                                    "Название листа", disabled=True,
+                                    width=420),
             "comment":          st.column_config.TextColumn(
-                                    "Замечание", disabled=True, width="large"),
+                                    "Замечание", disabled=True, width=520),
             "api_status":       st.column_config.TextColumn(
-                                    "Текущий статус замечания", disabled=True),
+                                    "Текущий статус замечания",
+                                    disabled=True, width=170),
             "author":           st.column_config.TextColumn(
-                                    "Автор", disabled=True),
+                                    "Автор", disabled=True, width=170),
             "created":          st.column_config.TextColumn(
-                                    "Создано", disabled=True, width="small"),
+                                    "Создано", disabled=True, width=120),
             "category":         st.column_config.SelectboxColumn(
                                     "Категория",
                                     options=CAT_OPTIONS_DISPLAY,
                                     required=False,
+                                    width=200,
                                     help="Выберите категорию"),
             "category_user":    st.column_config.TextColumn(
-                                    "Кто", disabled=True, width="small"),
+                                    "Кто", disabled=True, width=110),
             "category_date":    st.column_config.TextColumn(
-                                    "Когда", disabled=True, width="small"),
+                                    "Когда", disabled=True, width=110),
             "category_version": None,
         },
         disabled=["id", "discipline", "section", "complex", "sheet",

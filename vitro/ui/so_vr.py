@@ -789,14 +789,15 @@ def _render_sovr_table(df: pd.DataFrame, flt: dict,
             hide_index=True,
             height=min(max(len(display) * 36 + 40, 200), 600),
             column_config={
-                "Комплект": st.column_config.TextColumn(width="medium"),
-                "Номер листа": st.column_config.TextColumn(width="small"),
-                "Наименование": st.column_config.TextColumn(width="large"),
-                "Ревизия": st.column_config.TextColumn(width="small"),
-                "Статус": st.column_config.TextColumn(width="small"),
-                "Дата выдачи": st.column_config.TextColumn(width="small"),
-                "Дата получения статуса": st.column_config.TextColumn(width="small"),
-                "№ процесса": st.column_config.TextColumn(width="small"),
+                "Комплект": st.column_config.TextColumn(width=240),
+                "Номер листа": st.column_config.TextColumn(width=100),
+                "Наименование": st.column_config.TextColumn(width=480),
+                "Ревизия": st.column_config.TextColumn(width=90),
+                "Статус": st.column_config.TextColumn(width=120),
+                "Дата выдачи": st.column_config.TextColumn(width=120),
+                "Дата получения статуса": st.column_config.TextColumn(
+                    width=150),
+                "№ процесса": st.column_config.TextColumn(width=110),
             },
         )
 

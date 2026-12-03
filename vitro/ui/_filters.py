@@ -271,45 +271,71 @@ def load_discipline_options() -> dict[str, str]:
     }
 
 
+# Дисциплины, для которых вообще есть фильтр «Раздел» (v1.5).
+# По заданию «Раздел» доступен только для 02_КР (КЖ, КМ…) и 03_ЭС
+# (АК, КИТСО, СПЗ, СС, ЭОМ…): у остальных дисциплин раздел либо
+# совпадает с дисциплиной, либо не ведётся. Чтобы вернуть ещё
+# какую-то дисциплину в фильтр — достаточно добавить её код сюда.
+SECTION_DISCIPLINES = ("02_КР", "03_ЭС")
+
+
+def _norm_disc(value) -> str:
+    """Код дисциплины для сверки: trim + верхний регистр + NBSP.
+
+    Единая нормализация на весь фильтр (не сравнение строк «как есть»):
+    значения из виджета и из БД проходят одну и ту же подготовку, а
+    сопоставление с данными делает SQL (`UPPER(TRIM(discipline))`).
+    """
+    return str(value or "").replace("\xa0", " ").strip().upper()
+
+
+def _section_disciplines(disciplines: tuple) -> tuple[str, ...]:
+    """Какие дисциплины дают разделы.
+
+    Пересечение выбранных дисциплин с SECTION_DISCIPLINES. Пустой
+    выбор — обе дисциплины (а не «все дисциплины проекта»): иначе в
+    списке оказываются разделы АР/МЕХ/ГП/ТХ и т. п.
+    """
+    picked = {_norm_disc(d) for d in (disciplines or ())}
+    if not picked:
+        return SECTION_DISCIPLINES
+    return tuple(d for d in SECTION_DISCIPLINES if d in picked)
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def load_section_options(disciplines: tuple = ()) -> dict[str, str]:
-    """{раздел: раздел} с каскадом по дисциплинам.
-    Источники: documents (Витро) и plan_kits (ведомость комплектов —
-    там есть раздел КИТСО для ГИС-комплектов).
+    """{раздел: раздел} — пары «дисциплина → раздел» из данных.
 
-    Патч 22.13: при выбранной дисциплине «ГИС» к разделам добавляются
-    разделы ГИС-строк ведомости (plan_kits.code LIKE 'ГИС-РД-%') —
-    у них своя дисциплина 03_ЭС, но раздел КИТСО относится к ГИС.
+    Источники те же, что питают вкладки: documents (Витро) и
+    plan_kits (ведомость комплектов — там есть КИТСО, КЖ.ГИ, ОГЗ).
+    Каскад «Раздел ← Дисциплина»:
+
+      * выбраны дисциплины — только их разделы;
+      * ничего не выбрано — объединение разделов SECTION_DISCIPLINES
+        (02_КР и 03_ЭС), а не все разделы проекта;
+      * выбрана дисциплина, у которой разделов нет (01_АР, 08_ФС,
+        ГИС…) — пустой результат: виджет «Раздел» показывается
+        недоступным.
+
+    Сопоставление — через ту же нормализацию, что и остальные фильтры:
+    UPPER(TRIM(...)) в SQL по кодам из SECTION_DISCIPLINES, никаких
+    сравнений «как есть» в Python.
     """
+    wanted = _section_disciplines(disciplines)
+    if not wanted:
+        return {}
+    ph = ",".join("?" * len(wanted))
     with get_conn() as conn:
-        if disciplines:
-            ph = ",".join("?" * len(disciplines))
-            rows = conn.execute(f"""
-                SELECT DISTINCT section FROM documents
-                WHERE section IS NOT NULL AND section <> ''
-                  AND discipline IN ({ph})
-                UNION
-                SELECT DISTINCT section FROM plan_kits
-                WHERE section IS NOT NULL AND section <> ''
-                  AND discipline IN ({ph})
-                ORDER BY section
-            """, tuple(disciplines) * 2).fetchall()
-            rows = list(rows)
-            if GIS_DISCIPLINE in disciplines:
-                rows += conn.execute("""
-                    SELECT DISTINCT section FROM plan_kits
-                    WHERE section IS NOT NULL AND section <> ''
-                      AND code LIKE 'ГИС-РД-%'
-                """).fetchall()
-        else:
-            rows = conn.execute("""
-                SELECT DISTINCT section FROM documents
-                WHERE section IS NOT NULL AND section <> ''
-                UNION
-                SELECT DISTINCT section FROM plan_kits
-                WHERE section IS NOT NULL AND section <> ''
-                ORDER BY section
-            """).fetchall()
+        rows = conn.execute(f"""
+            SELECT DISTINCT section FROM documents
+            WHERE section IS NOT NULL AND TRIM(section) <> ''
+              AND UPPER(TRIM(discipline)) IN ({ph})
+            UNION
+            SELECT DISTINCT section FROM plan_kits
+            WHERE section IS NOT NULL AND TRIM(section) <> ''
+              AND UPPER(TRIM(discipline)) IN ({ph})
+            ORDER BY section
+        """, tuple(wanted) * 2).fetchall()
     return {r["section"]: r["section"]
             for r in sorted(rows, key=lambda x: x["section"])}
 
@@ -567,6 +593,8 @@ def render_standard_filters(
                     options=list(section_options.values()),
                     placeholder="Все",
                     key=f"{key_prefix}section",
+                    help="Разделы зависят от выбранной дисциплины и "
+                         "доступны только для 02_КР и 03_ЭС.",
                 )
                 sel_section = [
                     code for code, label in section_options.items()
@@ -578,6 +606,9 @@ def render_standard_filters(
                     "Раздел", options=[],
                     placeholder="—",
                     disabled=True, key=f"{key_prefix}section_empty",
+                    help="Для выбранной дисциплины разделы не ведутся — "
+                         "фильтр «Раздел» доступен только для 02_КР и "
+                         "03_ЭС.",
                 )
 
         # 3. Расположение

@@ -32,12 +32,19 @@
      дисциплина, раздел (патч 17), общий статус, листов в Витро,
      листов (план), срок готовности (редактируемый); внизу — строка
      «ИТОГО» с суммами.
-  5. 🗓 Детальный план по листам комплекта — позиции plan_drawings:
-     дисциплина, раздел, комплект, номер и ПОЛНЫЙ ШИФР листа (патч 12:
-     «Шифр листа» = шифр комплекта + номер, например
-     АТ-РД-СМИК-0-00-10), наименование, плановая дата, фактическая
-     дата (из Витро) и статус выдачи («Выдан» — есть фактическая
-     дата, «Планируется» — нет).
+  5. 🗓 Детальный план по листам комплекта — ПОЛНОЕ объединение
+     ведомости (plan_drawings) и Витро (documents) по паре
+     «комплект + номер листа» (патч 23): строки ведомости как и были
+     («В ведомости» = «Да»), листы Витро, которых в ведомости нет,
+     добавляются отдельными строками. Патч 24: строки-«шапки»
+     ведомости (пустой номер листа) в план не идут; если у комплекта
+     в ведомости только «шапки», его листы Витро помечаются
+     «Да (комплект)», остальные — «Нет». Колонки: дисциплина,
+     раздел, комплект, номер и ПОЛНЫЙ ШИФР листа (патч 12: «Шифр
+     листа» = шифр комплекта + номер, например АТ-РД-СМИК-0-00-10),
+     наименование, плановая дата, фактическая дата, статус выдачи
+     («Выдан» — есть фактическая дата, «Планируется» — нет) и статус
+     листа в Витро (A/B/C/И/Аннулировано).
   6. 📥 Выгрузка в Excel — кнопка: лист «Листы»
      (таблица выше) + «Параметры выгрузки», с учётом фильтров
      и выбранного периода.
@@ -221,15 +228,25 @@ OVERVIEW_COLUMNS = [
 # (таблица А по комплектам удалена в патче 09: дублировала сводную).
 # «Шифр листа» (патч 12): полный шифр = шифр комплекта + номер листа
 # (например АТ-РД-СМИК-0-00 + 10 → АТ-РД-СМИК-0-00-10).
+# Патч 23: таблица — ПОЛНОЕ объединение ведомости и Витро по паре
+# «комплект + номер листа», поэтому добавлены «В ведомости» и
+# «Статус листа в Витро».
 SHEET_PLAN_COLUMNS = [
     "Дисциплина", "Раздел", "Комплект(ы)", "Номер листа", "Шифр листа",
     "Наименование листа", "Плановая дата", "Фактическая дата",
-    "Статус выдачи",
+    "Статус выдачи", "В ведомости", "Статус листа в Витро",
 ]
 
 # Значения колонки «Статус выдачи» (таблица Б).
 STATUS_ISSUED = "Выдан"          # фактическая дата в Витро есть
 STATUS_PLANNED = "Планируется"   # фактической даты нет
+
+# Значения колонки «В ведомости» (таблица Б, патч 23).
+IN_PLAN_YES = "Да"    # позиция есть в ведомости чертежей (plan_drawings)
+IN_PLAN_NO = "Нет"    # лист есть только в Витро (добавлен из documents)
+# Патч 24: у комплекта в ведомости только «шапки» (без номеров листов) —
+# комплект в ведомости есть, но разбивки по листам нет.
+IN_PLAN_KIT = "Да (комплект)"
 
 # Служебные префиксы строк сводной таблицы (не комплекты — не сохраняются).
 _GROUP_MARK = "📁"
@@ -942,18 +959,18 @@ def _render_overview_table(overview_filtered: pd.DataFrame,
         num_rows="fixed",
         height=min(max(len(display_before) * 42 + 40, 300), 700),
         column_config={
-            "Шифр комплекта": st.column_config.TextColumn(width="medium"),
+            "Шифр комплекта": st.column_config.TextColumn(width=240),
             "Наименование комплекта": st.column_config.TextColumn(
-                width="large"),
-            "Дисциплина": st.column_config.TextColumn(width="small"),
-            "Раздел": st.column_config.TextColumn(width="small"),
-            "Общий статус": st.column_config.TextColumn(width="small"),
-            "Листов в Витро": st.column_config.NumberColumn(width="small"),
-            "Листов (план)": st.column_config.NumberColumn(width="small"),
+                width=420),
+            "Дисциплина": st.column_config.TextColumn(width=110),
+            "Раздел": st.column_config.TextColumn(width=100),
+            "Общий статус": st.column_config.TextColumn(width=170),
+            "Листов в Витро": st.column_config.NumberColumn(width=110),
+            "Листов (план)": st.column_config.NumberColumn(width=110),
             "Срок готовности": st.column_config.DateColumn(
                 "Срок готовности",
                 format="DD.MM.YYYY",
-                width="small",
+                width=140,
                 help="Редактируется в строках комплектов — изменения "
                      "сохраняются автоматически.",
             ),
@@ -1423,6 +1440,66 @@ def _render_donuts(overview_filtered: pd.DataFrame) -> tuple[int, int]:
 # ---------------------------------------------------------------------------
 #  Таблица Б. Детальный план по листам комплекта
 # ---------------------------------------------------------------------------
+def _norm_sheet_no(value) -> str:
+    """Номер листа для склейки «план ↔ Витро»: trim, верхний регистр,
+    латинские двойники → кириллица («Зд-1-01» ↔ «ЗД-1-01»). Пустой
+    номер остаётся пустой строкой — такие строки не склеиваются."""
+    return _norm_complex_code(value)
+
+
+@versioned_cache(600)
+def _vitro_sheet_rows() -> list[dict]:
+    """Уникальные листы Витро (documents) для детального плана (патч 23).
+
+    Один запрос на всю вкладку: строки дедуплицируются штатным
+    sheets.dedup_document_rows — тем же кодом, что Сводка и бублики
+    (последняя ревизия листа, «липкое» аннулирование, нормализация
+    complex). Фильтр «Исключённые листы» применяется внутри
+    дедупликации (exclusions.filter_document_rows), а его подпись
+    входит в ключ versioned_cache — после переключения фильтра кэш
+    пересчитывается.
+
+    Пустой sheet_number (файлы, приложения) НЕ отсекается: такие
+    документы показываются в детальном плане отдельными строками —
+    склейка с ведомостью по паре «комплект + номер» для них
+    невозможна.
+    """
+    with get_conn() as conn:
+        rows = conn.execute("""
+            SELECT complex, sheet_number, name, status, status_date
+            FROM documents
+            WHERE complex IS NOT NULL
+        """).fetchall()
+    return dedup_document_rows([dict(x) for x in rows])
+
+
+@versioned_cache(600)
+def _vitro_plan_claims() -> dict[str, str]:
+    """Индекс зачёта «шифр Витро → шифр комплекта плана» (патч 23).
+
+    Считается по ВСЕМ комплектам plan_kits — так же, как в
+    _build_overview: детальный план и сводная таблица относят листы
+    одному и тому же комплекту (цифры сходятся, двойных зачётов нет).
+    Склейка шифров — только правилами _kit_matches_complex (патч
+    22.15): сравнение строк «как есть» дало бы дубли «Нет в
+    ведомости» у комплектов с другим написанием шифра (хвост,
+    латиница, ГИС-дробь).
+
+    Кэш versioned_cache: сбрасывается при изменении данных БД и при
+    смене фильтра «Исключённые листы».
+    """
+    plan = load_plan_kits()
+    plan_codes = [
+        str(r["code"]) for _, r in plan.iterrows()
+        if is_valid_kit_code(r["code"])
+    ] if not plan.empty else []
+    complexes = sorted({
+        str(r.get("complex") or "").strip()
+        for r in _vitro_sheet_rows() if r.get("complex")
+    })
+    return _vitro_claim_index(complexes, plan_codes)
+
+
 def _full_sheet_codes(df: pd.DataFrame) -> pd.Series:
     """Колонка «Шифр листа» (патч 12): полный шифр листа = шифр
     комплекта + номер листа: «АТ-РД-СМИК-0-00» + «10» →
@@ -1439,13 +1516,30 @@ def _build_sheet_plan_table(overview_filtered: pd.DataFrame,
                             flt: dict,
                             date_from, date_to) -> pd.DataFrame:
     """
-    Таблица Б: позиции листов из Ведомости (plan_drawings) + из Витро
-    (documents). Объединяет:
-      - Листы из Ведомости: плановая дата, наименование из ведомости;
-      - Листы из Витро (без Ведомости): статус «Выдан», наименование
-        из Витро, пометка «Нет в ведомости».
-    С патча 12 есть колонка «Шифр листа» — полный шифр листа
-    (шифр комплекта + номер листа).
+    Таблица Б: детальный план по листам комплекта (патч 23) — ПОЛНОЕ
+    объединение плана (plan_drawings) и Витро (documents) по паре
+    «комплект + номер листа»:
+
+      * строка ведомости с номером листа всегда на месте: «В ведомости»
+        = «Да», плановые даты и наименование — из ведомости;
+      * строки-«шапки» ведомости (пустой номер листа) отбрасываются —
+        это не листы; если у комплекта в ведомости только «шапки»,
+        его листы Витро получают «Да (комплект)»;
+      * лист Витро, которого нет в ведомости по паре (комплект, номер
+        листа), ДОБАВЛЯЕТСЯ отдельной строкой: «В ведомости» = «Нет»,
+        плановые колонки пустые, наименование/факт/статус — из Витро;
+      * у каждой строки, если лист есть в Витро, заполняются
+        «Фактическая дата» и «Статус листа в Витро» (A/B/C/И/
+        Аннулировано);
+      * документы с пустым номером листа (файлы, приложения) —
+        отдельными строками, они не склеиваются ни с чем.
+
+    Склейка шифров комплектов — ТОЛЬКО через индекс зачёта
+    _vitro_plan_claims (правила _kit_matches_complex, патч 22.15):
+    сравнение строк «как есть» дало бы дубли «Нет в ведомости» у
+    комплектов с другим написанием шифра (хвост, латиница, ГИС-дробь).
+    Дисциплина/раздел — из сводной таблицы, при наличии — из
+    ведомости (теперь и для Витро-строк).
     """
     if overview_filtered.empty:
         return pd.DataFrame(columns=SHEET_PLAN_COLUMNS)
@@ -1456,130 +1550,182 @@ def _build_sheet_plan_table(overview_filtered: pd.DataFrame,
     ]].rename(columns={"discipline": "kit_discipline",
                        "section": "kit_section"})
 
-    # ---- 1. Листы из Ведомости (plan_drawings) ----
+    # ---- 1. Строки ведомости (plan_drawings) — «В ведомости» = «Да» ----
+    # Патч 24: строки-«шапки» ведомости (пустой номер листа) в детальный
+    # план НЕ идут — это фантомные листы (шифр = код комплекта, статус
+    # «Планируется» без смысловой нагрузки). В сводной таблице
+    # комплектов такие строки остаются как были. Комплекты, у которых
+    # есть только «шапки», запоминаем: их листы Витро помечаются
+    # «Да (комплект)» — комплект в ведомости есть, просто без разбивки.
+    header_only: set[str] = set()
     if not drawings.empty:
         df_dwg = drawings.merge(
             ov, left_on="kit_code", right_on="code", how="inner",
-        )
-        df_dwg = df_dwg.rename(columns={
+        ).rename(columns={
             "kit_code": "Комплект(ы)",
             "title": "Наименование листа",
             "discipline": "dwg_discipline",
             "section": "dwg_section",
-        })
-        # Добавляем колонку name для единообразия с df_vitro
-        df_dwg["name"] = df_dwg["Наименование листа"]
-        df_dwg["sheet_number"] = df_dwg.get("sheet_no", "")
-        df_dwg["_source"] = "dwg"
-        df_dwg = df_dwg.drop(columns=["code"])
+        }).drop(columns=["code"])
+        df_dwg["sheet_no"] = df_dwg["sheet_no"].fillna("")
+        df_dwg["planned_date"] = df_dwg.get("planned_date")
+        df_dwg["_no_norm"] = (
+            df_dwg["sheet_no"].astype(str).map(_norm_sheet_no))
+        kits_with_sheets = set(
+            df_dwg.loc[df_dwg["_no_norm"] != "", "Комплект(ы)"])
+        header_only = set(df_dwg["Комплект(ы)"]) - kits_with_sheets
+        df_dwg = (
+            df_dwg[df_dwg["_no_norm"] != ""]
+            .drop(columns=["_no_norm"]).copy()
+        )
+        df_dwg["В ведомости"] = IN_PLAN_YES
     else:
-        df_dwg = pd.DataFrame()
+        df_dwg = pd.DataFrame(columns=[
+            "Комплект(ы)", "Наименование листа", "dwg_discipline",
+            "dwg_section", "sheet_no", "planned_date", "due_date",
+            "kit_discipline", "kit_section", "status", "В ведомости",
+        ])
 
-    # ---- 2. Листы из Витро (documents), которых нет в Ведомости ----
-    if not df_dwg.empty:
-        dwg_codes = set(df_dwg["Комплект(ы)"])
-    else:
-        dwg_codes = set()
+    # ---- 2. Строки Витро (documents) — «В ведомости» = «Нет» ----
+    # Комплект для каждого шифра Витро — индексом зачёта (патч 22.15),
+    # никаких сравнений строк: иначе «АТ-РД-КСТ2-А-00  КОНТАКТНАЯ
+    # СЕТЬ …» не склеился бы со своим комплектом и дал дубли
+    # «Нет в ведомости».
+    claims = _vitro_plan_claims()
+    valid_codes = set(overview_filtered["code"])
 
-    # Загружаем уникальные листы из Витро (dedup по complex + sheet_number)
-    with get_conn() as conn:
-        doc_rows = conn.execute("""
-            SELECT complex, sheet_number, status_date, name
-            FROM documents
-            WHERE complex IS NOT NULL
-              AND TRIM(COALESCE(sheet_number, '')) != ''
-        """).fetchall()
+    def _kit_of(complex_code) -> str | None:
+        """Комплект плана для шифра Витро: индекс зачёта, иначе сам
+        шифр (комплект «Только в Витро»), иначе — не показываем."""
+        cx = str(complex_code or "").strip()
+        if cx in claims:
+            return claims[cx]
+        return cx if cx in valid_codes else None
 
-    vitro_sheets = dedup_document_rows([dict(r) for r in doc_rows])
-    if vitro_sheets:
-        df_vitro = pd.DataFrame(vitro_sheets)
-        df_vitro["Комплект(ы)"] = df_vitro["complex"].apply(_norm_complex_code)
-        df_vitro["_source"] = "vitro"
-        df_vitro["dwg_discipline"] = ""
-        df_vitro["dwg_section"] = ""
-        # Отфильтровываем комплекты, которых нет в overview_filtered
-        if not df_vitro.empty:
-            valid_codes = set(overview_filtered["code"])
-            df_vitro = df_vitro[df_vitro["Комплект(ы)"].isin(valid_codes)]
-            # Отфильтровываем те, что уже есть в Ведомости
-            df_vitro = df_vitro[~df_vitro["Комплект(ы)"].isin(dwg_codes)]
+    vitro_rows = _vitro_sheet_rows()
+    if vitro_rows:
+        df_vitro = pd.DataFrame(vitro_rows)
+        df_vitro["Комплект(ы)"] = df_vitro["complex"].map(_kit_of)
+        df_vitro = df_vitro[df_vitro["Комплект(ы)"].notna()].copy()
     else:
         df_vitro = pd.DataFrame()
 
-    # ---- 3. Приводим обе таблицы к общему набору колонок ----
+    if not df_vitro.empty:
+        df_vitro = df_vitro.rename(columns={
+            "sheet_number": "sheet_no",
+            "name": "Наименование листа",
+            "status": "doc_status",
+        })
+        # дисциплина/раздел/статус комплекта — из сводной таблицы
+        # (в Витро-строках этих полей нет; раньше они были пустыми)
+        df_vitro = df_vitro.merge(
+            ov.rename(columns={"code": "Комплект(ы)"})[[
+                "Комплект(ы)", "status", "kit_discipline", "kit_section",
+            ]],
+            on="Комплект(ы)", how="left",
+        )
+        df_vitro["dwg_discipline"] = ""
+        df_vitro["dwg_section"] = ""
+        df_vitro["planned_date"] = None
+        # плановых дат у листов без ведомости нет: иначе «срок
+        # готовности комплекта» подменял бы плановую дату листа
+        df_vitro["due_date"] = None
+        df_vitro["fact_date"] = df_vitro["status_date"]
+        # «Да (комплект)» — у комплекта в ведомости только «шапки»
+        # (патч 24): комплект в ведомости есть, разбивки по листам нет
+        df_vitro["В ведомости"] = df_vitro["Комплект(ы)"].apply(
+            lambda c: IN_PLAN_KIT if c in header_only else IN_PLAN_NO)
+        df_vitro["sheet_no"] = df_vitro["sheet_no"].fillna("")
+    else:
+        df_vitro = pd.DataFrame(columns=[
+            "Комплект(ы)", "sheet_no", "Наименование листа", "doc_status",
+            "fact_date", "planned_date", "due_date", "dwg_discipline",
+            "dwg_section", "kit_discipline", "kit_section", "status",
+            "В ведомости",
+        ])
+
+    # ---- 3. Склейка «план ↔ Витро» по паре (комплект, номер листа) ----
+    def _pair_keys(frame: pd.DataFrame) -> pd.Series:
+        """Ключ «комплект|номер листа» (номер нормализован). Строки
+        без номера листа получают уникальный ключ — они не
+        склеиваются ни с чем (документы-файлы, «шапки» комплектов)."""
+        kit = frame["Комплект(ы)"].fillna("").astype(str).str.strip()
+        no = frame["sheet_no"].fillna("").astype(str).map(_norm_sheet_no)
+        keys = kit + "|" + no
+        blank = no == ""
+        if bool(blank.any()):
+            uniq = pd.Series(
+                [f"~{i}" for i in range(len(frame))], index=frame.index)
+            keys = keys.where(~blank, other=uniq)
+        return keys
+
+    if not df_dwg.empty:
+        df_dwg["_key"] = _pair_keys(df_dwg)
+    if not df_vitro.empty:
+        df_vitro["_key"] = _pair_keys(df_vitro)
+        # один лист Витро на пару: если у комплекса два написания шифра
+        # (базовое и с хвостом), листы склеиваются по свежей ревизии
+        df_vitro = (
+            df_vitro.sort_values("status_date", na_position="first")
+                    .drop_duplicates("_key", keep="last")
+        )
+
+    if not df_dwg.empty and not df_vitro.empty:
+        df_dwg = df_dwg.merge(
+            df_vitro[["_key", "doc_status", "status_date",
+                      "Наименование листа"]].rename(columns={
+                          "status_date": "fact_date",
+                          "Наименование листа": "vitro_name",
+                      }),
+            on="_key", how="left",
+        )
+    else:
+        df_dwg["doc_status"] = ""
+        df_dwg["fact_date"] = None
+        df_dwg["vitro_name"] = ""
+
+    # ---- 4. Листы Витро, которых нет в ведомости, — добавляем ----
+    if df_vitro.empty or df_dwg.empty:
+        df_new = df_vitro.copy()
+    else:
+        df_new = df_vitro[
+            ~df_vitro["_key"].isin(set(df_dwg["_key"]))].copy()
+    if not df_new.empty:
+        df_new["vitro_name"] = ""
+
     common_cols = [
-        "Комплект(ы)", "Наименование листа", "dwg_discipline",
-        "dwg_section", "_source", "name", "sheet_number",
-        "sheet_no", "planned_date", "discipline", "section",
+        "Комплект(ы)", "sheet_no", "Наименование листа", "planned_date",
+        "due_date", "doc_status", "fact_date", "dwg_discipline",
+        "dwg_section", "kit_discipline", "kit_section", "status",
+        "В ведомости", "vitro_name",
     ]
-    for col in common_cols:
-        if col not in df_dwg.columns:
-            df_dwg[col] = "" if col != "planned_date" else None
-        if col not in df_vitro.columns:
-            df_vitro[col] = "" if col != "planned_date" else None
-
-    # ---- 4. Объединяем Ведомость + Витро ----
-    if df_dwg.empty and df_vitro.empty:
+    frames = []
+    for frame in (df_dwg, df_new):
+        if frame is None or frame.empty:
+            continue
+        part = frame.copy()
+        for col in common_cols:
+            if col not in part.columns:
+                part[col] = "" if col not in (
+                    "planned_date", "due_date", "fact_date") else None
+        frames.append(part[common_cols])
+    if not frames:
         return pd.DataFrame(columns=SHEET_PLAN_COLUMNS)
+    df = pd.concat(frames, ignore_index=True)
 
-    if df_dwg.empty:
-        df = df_vitro
-    elif df_vitro.empty:
-        df = df_dwg
-    else:
-        df = pd.concat([df_dwg, df_vitro], ignore_index=True)
+    # ---- 5. Наименование: ведомость, иначе название листа из Витро ----
+    df["Наименование листа"] = (
+        df["Наименование листа"].fillna("").astype(str))
+    empty_name = df["Наименование листа"].str.strip() == ""
+    if bool(empty_name.any()):
+        df.loc[empty_name, "Наименование листа"] = (
+            df.loc[empty_name, "vitro_name"].fillna("").astype(str))
 
-    # ---- 5. Безопасная инициализация всех колонок ----
-    default_cols = [
-        "due_date", "kit_discipline", "kit_section",
-        "dwg_discipline", "dwg_section",
-        "planned_date", "sheet_no", "status",
-    ]
-    for col in default_cols:
-        if col not in df.columns:
-            df[col] = "" if col not in ("due_date", "planned_date") else None
-
-    # Для листов из Витро (без Ведомости) — заполняем поля
-    if "_source" in df.columns:
-        is_vitro = df["_source"] == "vitro"
-        # Безопасный доступ: используем .get() чтобы не падать, если колонки нет
-        df.loc[is_vitro, "Наименование листа"] = (
-            df.loc[is_vitro, "name"].fillna(""))
-        # sheet_number может отсутствовать если df_dwg пустой
-        if "sheet_number" in df.columns:
-            df.loc[is_vitro, "sheet_no"] = (
-                df.loc[is_vitro, "sheet_number"].fillna(""))
-        else:
-            df.loc[is_vitro, "sheet_no"] = ""
-        df.loc[is_vitro, "planned_date"] = None
-        df.loc[is_vitro, "discipline"] = ""
-        df.loc[is_vitro, "section"] = ""
-        # Добавляем отсутствующие колонки (из Ведомости)
-        for col in ["sheet_no", "planned_date", "discipline", "section"]:
-            if col not in df.columns:
-                df[col] = ""
-
-    # Дисциплина/раздел: безопасное получение колонок
-    if "kit_discipline" in df.columns:
-        kit_disc = df["kit_discipline"].fillna("")
-    else:
-        kit_disc = pd.Series([""] * len(df), index=df.index)
-
-    if "kit_section" in df.columns:
-        kit_sect = df["kit_section"].fillna("")
-    else:
-        kit_sect = pd.Series([""] * len(df), index=df.index)
-
-    if "dwg_discipline" in df.columns:
-        row_disc = df["dwg_discipline"].fillna("")
-    else:
-        row_disc = pd.Series([""] * len(df), index=df.index)
-
-    if "dwg_section" in df.columns:
-        row_sect = df["dwg_section"].fillna("")
-    else:
-        row_sect = pd.Series([""] * len(df), index=df.index)
-
+    # ---- 6. Дисциплина/раздел: строка ведомости, иначе комплект ----
+    kit_disc = df["kit_discipline"].fillna("").astype(str)
+    kit_sect = df["kit_section"].fillna("").astype(str)
+    row_disc = df["dwg_discipline"].fillna("").astype(str)
+    row_sect = df["dwg_section"].fillna("").astype(str)
     df["Дисциплина"] = row_disc.where(row_disc != "", kit_disc)
     df["Раздел"] = row_sect.where(row_sect != "", kit_sect)
 
@@ -1624,17 +1770,12 @@ def _build_sheet_plan_table(overview_filtered: pd.DataFrame,
     if df.empty:
         return pd.DataFrame(columns=SHEET_PLAN_COLUMNS)
 
-    # ---- Фактическая дата из Витро ----
-    vitro_dates = _vitro_sheet_dates()
-
-    def _fact_date(row) -> date | None:
-        if pd.isna(row["sheet_no"]) or not str(row["sheet_no"]).strip():
-            return None
-        d = vitro_dates.get(
-            (row["Комплект(ы)"], str(row["sheet_no"]).strip()))
-        return _iso_to_date(d) if d else None
-
-    fact = df.apply(_fact_date, axis=1)
+    # ---- Фактическая дата и статус выдачи ----
+    # Фактическая дата — status_date свежей ревизии листа из уже
+    # дедуплицированных строк Витро (тот же MAX(status_date), что давал
+    # _vitro_sheet_dates, но без потери строк с пустым номером и без
+    # расхождений в написании шифра комплекта).
+    fact = df["fact_date"].apply(_iso_to_date)
 
     def _issue_status(d) -> str:
         """«Выдан», если лист загружен в Витро (есть фактическая дата),
@@ -1652,12 +1793,14 @@ def _build_sheet_plan_table(overview_filtered: pd.DataFrame,
         "Дисциплина": df["Дисциплина"],
         "Раздел": df["Раздел"],
         "Комплект(ы)": df["Комплект(ы)"],
-        "Номер листа": df["sheet_no"].fillna(""),
+        "Номер листа": df["sheet_no"].fillna("").astype(str).str.strip(),
         "Шифр листа": _full_sheet_codes(df),
         "Наименование листа": df["Наименование листа"].fillna(""),
         "Плановая дата": df["_date"].apply(_iso_to_date),
         "Фактическая дата": fact,
         "Статус выдачи": fact.map(_issue_status),
+        "В ведомости": df["В ведомости"].fillna(IN_PLAN_NO).astype(str),
+        "Статус листа в Витро": df["doc_status"].fillna("").astype(str),
     })
     out = out.sort_values(
         ["Дисциплина", "Раздел", "Комплект(ы)", "Номер листа"],
@@ -1699,19 +1842,27 @@ def _render_export_button(sheets_table: pd.DataFrame,
 
 def _render_sheet_plan_table(sheets_table: pd.DataFrame,
                              period_label: str) -> None:
-    """Детальный план по листам комплекта (plan_drawings) —
-    единственная детальная таблица (патч 09)."""
+    """Детальный план по листам комплекта — единственная детальная
+    таблица (патч 09). Патч 23: полное объединение ведомости и Витро
+    (колонки «В ведомости» и «Статус листа в Витро»)."""
     st.markdown("##### 🗓 Детальный план по листам комплекта")
 
     if sheets_table.empty:
         st.info(
             "Нет позиций листов по выбранным фильтрам/периоду. "
-            "Загрузите ведомости чертежей в блоке «📥 Вводные данные»."
+            "Измените фильтры или период либо загрузите ведомости "
+            "чертежей в блоке «📥 Вводные данные»."
         )
         return
 
     n = len(sheets_table)
     st.caption(f"Строк: **{n}** · период: **{period_label}**")
+    st.caption(
+        "«В ведомости» = «Да» — позиция ведомости чертежей; «Нет» — "
+        "лист есть только в Витро; «Да (комплект)» — комплект есть в "
+        "ведомости, но без разбивки по листам. «Статус листа в Витро» — "
+        "A / B / C / И / Аннулировано."
+    )
     if n > MAX_DETAIL_ROWS:
         st.caption(
             f"Показаны первые **{MAX_DETAIL_ROWS}** строк из **{n}** — "
@@ -1723,28 +1874,39 @@ def _render_sheet_plan_table(sheets_table: pd.DataFrame,
         shown,
         width='stretch',
         hide_index=True,
-        height=min(max(len(shown) * 36 + 40, 300), 700),
+        height=min(max(len(shown) * 44 + 40, 300), 900),
+        row_height=44,
         column_config={
-            "Дисциплина": st.column_config.TextColumn(width="small"),
-            "Раздел": st.column_config.TextColumn(width="small"),
-            "Комплект(ы)": st.column_config.TextColumn(width="medium"),
-            "Номер листа": st.column_config.TextColumn(width="small"),
+            "Дисциплина": st.column_config.TextColumn(width=110),
+            "Раздел": st.column_config.TextColumn(width=100),
+            "Комплект(ы)": st.column_config.TextColumn(width=240),
+            "Номер листа": st.column_config.TextColumn(width=100),
             "Шифр листа": st.column_config.TextColumn(
-                width="medium",
+                width=260,
                 help="Полный шифр листа: шифр комплекта + номер листа.",
             ),
-            "Наименование листа": st.column_config.TextColumn(width="large"),
+            "Наименование листа": st.column_config.TextColumn(width=480),
             "Плановая дата": st.column_config.DateColumn(
-                format="DD.MM.YYYY", width="small"),
+                format="DD.MM.YYYY", width=130),
             "Фактическая дата": st.column_config.DateColumn(
                 "Фактическая дата",
-                format="DD.MM.YYYY", width="small",
+                format="DD.MM.YYYY", width=140,
                 help="Дата статуса листа в Витро (если лист загружен).",
             ),
             "Статус выдачи": st.column_config.TextColumn(
-                width="small",
+                width=120,
                 help="«Выдан» — лист загружен в Витро (есть фактическая "
                      "дата); «Планируется» — ещё не загружен.",
+            ),
+            "В ведомости": st.column_config.TextColumn(
+                width=110,
+                help="«Да» — позиция есть в ведомости чертежей; "
+                     "«Нет» — лист добавлен из Витро.",
+            ),
+            "Статус листа в Витро": st.column_config.TextColumn(
+                width=150,
+                help="Статус листа в Витро: A / B / C / И / "
+                     "Аннулировано. Пусто — листа нет в Витро.",
             ),
         },
     )
@@ -1874,7 +2036,21 @@ def _render_import_block() -> None:
                         "updated_at": "Обновлён",
                         "updated_by": "Кем",
                     }),
-                    width='stretch', hide_index=True, height=200)
+                    width='stretch', hide_index=True, height=200,
+                    column_config={
+                        "Шифр комплекта": st.column_config.TextColumn(
+                            width=240),
+                        "Наименование комплекта": st.column_config.TextColumn(
+                            width=420),
+                        "Дисциплина": st.column_config.TextColumn(width=110),
+                        "Раздел": st.column_config.TextColumn(width=100),
+                        "Статус": st.column_config.TextColumn(width=170),
+                        "Срок готовности": st.column_config.TextColumn(
+                            width=140),
+                        "Пояснение": st.column_config.TextColumn(width=300),
+                        "Обновлён": st.column_config.TextColumn(width=150),
+                        "Кем": st.column_config.TextColumn(width=140),
+                    })
                 replace_plan = st.checkbox(
                     "🔄 Заменить план: удалить комплекты, которых "
                     "нет в загружаемой ведомости",
@@ -1969,7 +2145,19 @@ def _render_import_block() -> None:
                         "section": "Раздел",
                         "source_file": "Файл",
                     }),
-                    width='stretch', hide_index=True, height=200)
+                    width='stretch', hide_index=True, height=200,
+                    column_config={
+                        "Шифр комплекта": st.column_config.TextColumn(
+                            width=240),
+                        "Номер листа": st.column_config.TextColumn(width=100),
+                        "Наименование чертежа": st.column_config.TextColumn(
+                            width=480),
+                        "Плановая дата": st.column_config.TextColumn(
+                            width=130),
+                        "Дисциплина": st.column_config.TextColumn(width=110),
+                        "Раздел": st.column_config.TextColumn(width=100),
+                        "Файл": st.column_config.TextColumn(width=260),
+                    })
                 if st.button("💾 Сохранить чертежи в план",
                              type="primary", key="plan_save_drawings"):
                     user = ensure_user()
@@ -2158,11 +2346,11 @@ def _render_import_log() -> None:
             width='stretch', hide_index=True,
             height=min(max(len(df_log) * 36 + 40, 200), 420),
             column_config={
-                "Дата (МСК)": st.column_config.TextColumn(width="medium"),
-                "Событие": st.column_config.TextColumn(width="small"),
-                "Строк": st.column_config.NumberColumn(width="small"),
-                "Статус": st.column_config.TextColumn(width="small"),
-                "Сообщение": st.column_config.TextColumn(width="large"),
+                "Дата (МСК)": st.column_config.TextColumn(width=150),
+                "Событие": st.column_config.TextColumn(width=120),
+                "Строк": st.column_config.NumberColumn(width=90),
+                "Статус": st.column_config.TextColumn(width=110),
+                "Сообщение": st.column_config.TextColumn(width=480),
             },
         )
         st.caption(
