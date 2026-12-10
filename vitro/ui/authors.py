@@ -687,11 +687,12 @@ def _render_drilldown(df: pd.DataFrame, df_ours: pd.DataFrame):
         return
 
     # «№ группы» — числовая колонка: сортировка по клику идёт как по числу,
-    # пустые группы стабильно уходят в конец. Подсветка — мягкий фон строк,
-    # чей номер группы встречается в срезе больше одного раза (Styler только
-    # для цвета; форматы значений остаются за column_config).
+    # пустые группы стабильно уходят в конец. Фон строк — ненавязчивая зебра
+    # (чётные строки чуть темнее) + приглушённая подсветка строк, чей номер
+    # группы встречается в срезе больше одного раза. Одна функция на оба
+    # больших среза; форматы значений остаются за column_config.
     details = groups.sort_by_group(details)
-    shown = groups.highlight_groups(details)
+    shown = groups.zebra_style(details)
     has_groups = (
         groups.GROUP_TABLE_COL in details.columns
         and bool(details[groups.GROUP_TABLE_COL].notna().any())

@@ -17,8 +17,12 @@ C. Фильтр по номеру группы на синтетическом D
    «— Без группы —» — отдельный пункт.
 D. Колонка «№ группы» числовая (float + NaN) и сортировка ставит пустые
    группы в конец.
-E. Подсветка одинаковых групп: Styler красит строки повторяющихся групп,
-   разными цветами соседние группы; пустой срез и срез без групп не падают.
+E. Зебра строк и приглушённая подсветка групп (`zebra_style`): соседние
+   строки получают разный фон, все ячейки строки — один цвет; строка
+   повторяющейся группы перекрывает зебру своим цветом, и цвет этот
+   одинаков у всех строк группы; пустой срез, одна строка и срез без
+   колонки «№ группы» не падают. Оба цвета — светлые и читаемые (контраст
+   с текстом таблицы проверяется по WCAG).
 F. Миграция идемпотентна: на КОПИИ боевой БД (VACUUM INTO → data/_tmp/)
    init_db() вызывается дважды без ошибок, колонки vitro_group_num /
    vitro_group_id появляются.
@@ -96,10 +100,49 @@ def make_db_copy() -> Path:
     return copy_path
 
 
-def styled_rows(html: str) -> set[int]:
-    """Номера строк, которым Styler назначил хоть какой-то CSS."""
+def cell_backgrounds(html: str) -> dict[int, set]:
+    """Фон каждой ячейки по HTML Styler: {номер строки: {цвет или None}}.
+
+    `None` — заливки нет (фон Streamlit как есть). Правило стиля может
+    перечислять несколько ячеек сразу, поэтому собираем по номеру строки.
+    """
     css = html.split("</style>")[0]
-    return {int(m) for m in re.findall(r"_row(\d+)_col", css)}
+    out: dict[int, set] = {}
+    for selector, body in re.findall(r"([^{}]+)\{([^}]*)\}", css):
+        found = re.search(r"background-color:\s*([^;]+)", body)
+        colour = found.group(1).strip().lower() if found else None
+        for row in re.findall(r"_row(\d+)_col\d+", selector):
+            out.setdefault(int(row), set()).add(colour)
+    return out
+
+
+def row_backgrounds(html: str) -> dict[int, object]:
+    """Фон строки целиком: цвет, None (нет заливки) или «РАЗНЫЕ» (пятна)."""
+    out: dict[int, object] = {}
+    for row, colours in cell_backgrounds(html).items():
+        out[row] = colours.pop() if len(colours) == 1 else "РАЗНЫЕ ЦВЕТА"
+    return out
+
+
+# Цвет основного текста таблиц в светлой теме Streamlit (по умолчанию:
+# секции [theme] в .streamlit/config.toml нет).
+TABLE_TEXT = "#31333F"
+
+
+def _luminance(colour: str) -> float:
+    """Относительная яркость цвета по WCAG 2.x."""
+    def channel(raw: int) -> float:
+        v = raw / 255
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (int(colour.lstrip("#")[i:i + 2], 16) for i in (0, 2, 4))
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+
+
+def contrast_ratio(fg: str, bg: str) -> float:
+    """Коэффициент контраста текста и фона (WCAG AA для текста — 4.5:1)."""
+    hi, lo = sorted((_luminance(fg), _luminance(bg)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 # ---------------------------------------------------------------------------
@@ -253,53 +296,144 @@ def check_sorting(groups):
 
 
 # ---------------------------------------------------------------------------
-#  E. Подсветка одинаковых групп
+#  E. Зебра строк и приглушённая подсветка групп
 # ---------------------------------------------------------------------------
-def check_highlight(groups):
-    print("\nE. Подсветка одинаковых групп")
-    df = groups.add_group_num(probe_frame())
+def check_zebra(groups):
+    print("\nE. Зебра строк и приглушённая подсветка групп (zebra_style)")
 
-    highlighted = groups.highlight_groups(df)
-    kind = type(highlighted).__name__
-    print(f"  тип результата: {kind}")
-    check("повторяющаяся группа → Styler (подсветка включена)",
+    # --- Цвета и их читаемость -------------------------------------------
+    zebra = groups.ZEBRA_BG.upper()
+    group = groups.GROUP_BG.upper()
+    print(f"  зебра: {zebra}, подсветка группы: {group}, "
+          f"текст таблицы: {TABLE_TEXT}")
+    check("зебра — очень светлый серо-голубой #F6F8FA",
+          zebra == "#F6F8FA", f"получено {zebra!r}")
+    check("подсветка группы — один спокойный тон #E4EEF9 "
+          "(а не палитра по номерам групп)",
+          group == "#E4EEF9", f"получено {group!r}")
+    check("палитры по номерам групп больше нет (GROUP_PALETTE удалена)",
+          not hasattr(groups, "GROUP_PALETTE"), "GROUP_PALETTE всё ещё есть")
+
+    c_zebra = contrast_ratio(TABLE_TEXT, zebra)
+    c_group = contrast_ratio(TABLE_TEXT, group)
+    print(f"  контраст текста: на зебре {c_zebra:.1f}:1, "
+          f"на подсветке {c_group:.1f}:1 (норма WCAG AA — 4.5:1)")
+    check("текст на зебре читается (контраст ≥ 4.5:1)",
+          c_zebra >= 4.5, f"контраст {c_zebra:.2f}:1")
+    check("текст на подсветке группы читается (контраст ≥ 4.5:1)",
+          c_group >= 4.5, f"контраст {c_group:.2f}:1")
+    check("зебра и подсветка различаются, но не «кричат» "
+          "(контраст фонов 1.0–1.3:1)",
+          1.0 < contrast_ratio(zebra, group) <= 1.3,
+          f"контраст фонов {contrast_ratio(zebra, group):.2f}:1")
+
+    # --- Зебра без групп ---------------------------------------------------
+    plain = pd.DataFrame({"id": [1, 2, 3, 4], "text": ["a", "b", "c", "d"]})
+    styled = groups.zebra_style(plain)
+    kind = type(styled).__name__
+    print(f"  тип результата для среза без групп: {kind}")
+    check("непустой срез без групп → Styler (зебра рисуется всегда)",
           kind == "Styler", f"получено {kind}")
-    rows = styled_rows(highlighted.to_html())
-    print(f"  подсвеченные строки (индексы): {sorted(rows)}")
-    check("подсвечены строки группы 1 (id 1 и 3, разные комплекты) — "
-          "и только они",
-          rows == {0, 2}, f"получено {sorted(rows)}")
-    check("строка уникальной группы 1.5 и строки без группы не подсвечены",
-          rows.isdisjoint({1, 3, 4}), f"получено {sorted(rows)}")
 
-    # Соседние группы различаются цветом
+    bg = row_backgrounds(styled.to_html())
+    print(f"  фоны строк (0 — зебра, None — без заливки): {bg}")
+    check("соседние строки имеют РАЗНЫЙ фон (зебра работает)",
+          bg.get(0) == zebra.lower() and bg.get(1) is None
+          and bg.get(2) == zebra.lower() and bg.get(3) is None,
+          f"получено {bg}")
+    check("все ячейки строки одного цвета — нет «пятен» от соседних стилей",
+          "РАЗНЫЕ ЦВЕТА" not in bg.values(), f"получено {bg}")
+
+    # --- Строка группы перекрывает зебру -----------------------------------
     two = pd.DataFrame({
-        "id": [1, 2, 3, 4],
-        groups.GROUP_TABLE_COL: [1.0, 1.0, 2.0, 2.0],
+        "id": [1, 2, 3, 4, 5],
+        groups.GROUP_TABLE_COL: [9.0, 1.0, 1.0, 2.0, None],
     })
-    html = groups.highlight_groups(two).to_html()
-    colours = groups.GROUP_PALETTE
-    print(f"  палитра: {colours[:2]} …")
-    check("две разные группы получают разные цвета палитры",
-          html.count(colours[0]) > 0 and html.count(colours[1]) > 0
-          and colours[0] != colours[1],
-          f"вхождений цвета 1: {html.count(colours[0])}, "
-          f"цвета 2: {html.count(colours[1])}")
+    bg = row_backgrounds(groups.zebra_style(two).to_html())
+    print(f"  группы [9, 1, 1, 2, нет] → фоны строк: {bg}")
+    check("строка группы на НЕЧЁТНОЙ позиции (1) получает цвет группы "
+          "вместо пустого фона",
+          bg.get(1) == group.lower(), f"получено {bg.get(1)!r}")
+    check("строка группы на чётной позиции (2) получает цвет группы "
+          "вместо зебры",
+          bg.get(2) == group.lower(), f"получено {bg.get(2)!r}")
+    check("цвет группы одинаков у всех строк группы (1 и 2)",
+          bg.get(1) == bg.get(2), f"получено {bg.get(1)!r} и {bg.get(2)!r}")
+    check("уникальная группа (9) и замечание без группы зебру не теряют",
+          bg.get(0) == zebra.lower() and bg.get(4) == zebra.lower(),
+          f"получено {bg}")
+    check("строка уникальной группы (2) не окрашена цветом группы",
+          bg.get(3) != group.lower(), f"получено {bg.get(3)!r}")
 
-    # Пустой срез и срез без групп не падают
-    empty = groups.highlight_groups(df.head(0))
-    check("подсветка на пустом срезе не падает",
+    # --- Две разные группы — один и тот же спокойный тон -------------------
+    both = pd.DataFrame({
+        groups.GROUP_TABLE_COL: [1.0, 2.0, 1.0, 2.0],
+        "id": [1, 2, 3, 4],
+    })
+    bg = row_backgrounds(groups.zebra_style(both).to_html())
+    print(f"  две группы (1 и 2) → фоны строк: {bg}")
+    check("разные номера групп получают ОДИН приглушённый цвет "
+          "(не палитра по номерам — владелец просил не навязчиво)",
+          set(bg.values()) == {group.lower()}, f"получено {bg}")
+
+    # --- Пустой срез, одна строка, срез без колонки группы -----------------
+    empty = groups.zebra_style(plain.head(0))
+    check("зебра на пустом срезе не падает",
           isinstance(empty, pd.DataFrame) and empty.empty,
           f"получено {type(empty).__name__}")
 
-    no_groups = groups.add_group_num(probe_frame().drop(columns=["vitro_group_num"]))
-    res = groups.highlight_groups(no_groups)
-    check("подсветка на срезе без групп не падает и не красит ничего",
-          isinstance(res, pd.DataFrame), f"получено {type(res).__name__}")
+    try:
+        one_html = groups.zebra_style(plain.head(1)).to_html()
+        one_ok = row_backgrounds(one_html).get(0) == zebra.lower()
+        one_err = ""
+    except Exception as exc:  # noqa: BLE001 — падение оформляем как провал
+        one_ok, one_err = False, f"{type(exc).__name__}: {exc}"
+    check("одна строка не падает и получает фон зебры", one_ok, one_err)
 
-    check("подсветка без колонки «№ группы» не падает",
-          isinstance(groups.highlight_groups(probe_frame()), pd.DataFrame),
-          "получено не DataFrame")
+    no_groups = pd.DataFrame({"id": [1, 2], "text": ["a", "b"]})
+    res = groups.zebra_style(no_groups)
+    check("срез без колонки «№ группы» не падает — только зебра",
+          type(res).__name__ == "Styler"
+          and "РАЗНЫЕ ЦВЕТА" not in row_backgrounds(res.to_html()).values(),
+          f"получено {type(res).__name__}")
+
+    dup = pd.DataFrame({"id": [1, 2]}, index=[5, 5])
+    try:
+        groups.zebra_style(dup).to_html()
+        dup_ok, dup_err = True, ""
+    except Exception as exc:  # noqa: BLE001
+        dup_ok, dup_err = False, f"{type(exc).__name__}: {exc}"
+    check("повторяющийся индекс среза не роняет Styler", dup_ok, dup_err)
+
+    # --- Прежнее имя оставлено рабочим -------------------------------------
+    alias = groups.highlight_groups(two)
+    check("highlight_groups по-прежнему работает и рисует то же самое",
+          type(alias).__name__ == "Styler"
+          and row_backgrounds(alias.to_html())
+          == row_backgrounds(groups.zebra_style(two).to_html()),
+          f"получено {type(alias).__name__}")
+
+    # --- Что реально уходит в браузер (как Streamlit читает Styler) --------
+    try:
+        from streamlit.elements.lib.pandas_styler_utils import marshall_styler
+        from streamlit.proto.ArrowData_pb2 import ArrowData as ArrowDataProto
+    except Exception as exc:  # noqa: BLE001 — внутренний API Streamlit
+        print(f"  (пропущено: внутренний API Streamlit недоступен — {exc})")
+        return
+
+    proto = ArrowDataProto()
+    marshall_styler(proto, groups.zebra_style(two), "zebra-check")
+    css = proto.styler.styles
+    print(f"  CSS для фронтенда:\n    "
+          + css.replace("\n", "\n    "))
+    check("в браузер уходят оба фона: зебра и подсветка группы",
+          zebra in css.upper() and group in css.upper(), css[:200])
+    check("CSS не содержит посторонних цветов "
+          "(никакой палитры по номерам групп)",
+          {m.upper() for m in re.findall(r"#[0-9A-Fa-f]{6}", css)}
+          == {zebra, group},
+          f"найдено {sorted({m.upper() for m in re.findall(r'#[0-9A-Fa-f]{6}', css)})}")
+
 
 
 # ---------------------------------------------------------------------------
@@ -406,7 +540,7 @@ def main() -> int:
         check_marka(groups)
         check_filter(groups)
         check_sorting(groups)
-        check_highlight(groups)
+        check_zebra(groups)
         check_migration(copy_path)
 
         print("\nH. Боевые данные не меняются")

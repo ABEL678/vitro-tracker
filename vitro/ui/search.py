@@ -384,11 +384,12 @@ def render():
     table_df = _order_search_columns(table_df)
 
     # Числовая колонка: сортировка по клику идёт как по числу; пустые
-    # группы стабильно уходят в конец. Подсветка — мягкий фон строк, чей
-    # номер группы встречается больше одного раза (Styler только за цвет,
-    # форматы значений остаются за column_config).
+    # группы стабильно уходят в конец. Фон строк — та же ненавязчивая зебра,
+    # что в «Авторах» (одна функция на оба среза): чётные строки чуть темнее,
+    # строки повторяющихся групп — спокойный голубой. Форматы значений
+    # остаются за column_config (Styler только за цвет).
     table_df = groups.sort_by_group(table_df)
-    table_shown = groups.highlight_groups(table_df)
+    table_shown = groups.zebra_style(table_df)
 
     st.dataframe(
         table_shown,

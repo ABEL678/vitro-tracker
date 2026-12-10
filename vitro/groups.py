@@ -42,16 +42,22 @@ GROUP_ID_COL = "vitro_group_id"
 # чтобы сортировка по клику шла как по числу, а не как по тексту.
 GROUP_TABLE_COL = "№ группы"
 
-# Мягкая палитра подсветки. Цвета присваиваются по порядковому номеру
-# повторяющейся группы (не по индексу строки), поэтому соседние группы
-# различаются, а одна и та же группа во всём срезе — одного цвета.
-GROUP_PALETTE = (
-    "#EEF3FB",   # мягкий голубой
-    "#F3F7EC",   # мягкий зелёный
-    "#FDF2E9",   # мягкий персиковый
-    "#F4EFFA",   # мягкий сиреневый
-    "#EAF6F6",   # мягкий бирюзовый
-)
+# Фоны таблиц «Авторы» и «Поиск» (см. `zebra_style`).
+#
+# Владелец: «сделай ненавязчивую зебру чтобы строчки не рябили» — поэтому
+# оба оттенка очень светлые, насыщенных цветов нет. Подсветка группы стала
+# одним спокойным тоном вместо палитры по номеру группы: группа читается,
+# но не «кричит».
+#
+# Контраст (светлая тема Streamlit: текст таблицы #31333F, секции [theme]
+# в .streamlit/config.toml нет):
+#   * #31333F на зебре #F6F8FA          — ≈12:1;
+#   * #31333F на подсветке #E4EEF9      — ≈11:1;
+#   * норма WCAG AA для основного текста — 4.5:1, запас больше чем двойной.
+#   * зебра и подсветка группы различаются между собой в ≈1.1:1 — этого
+#     хватает, чтобы группа читалась, но полосатость не «рябит».
+ZEBRA_BG = "#F6F8FA"   # чётные строки: очень светлый серо-голубой
+GROUP_BG = "#E4EEF9"   # строки повторяющихся групп: спокойный голубой
 
 _UI_FILTERS = None   # ленивая ссылка на vitro.ui._filters
 
@@ -228,36 +234,97 @@ def sort_by_group(df: pd.DataFrame, col: str = GROUP_TABLE_COL) -> pd.DataFrame:
     return df.sort_values(col, kind="stable", na_position="last")
 
 
-def highlight_groups(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
-                     palette: tuple = GROUP_PALETTE):
-    """Подсветка строк, чей № группы встречается в срезе больше одного раза.
-
-    Возвращает `pandas.Styler`, если подсвечивать есть что, иначе —
-    исходный DataFrame как есть (пустой срез и срез без групп не падают
-    и не тянет за собой Styler вообще).
-
-    Только фон, никакого форматирования значений: форматирование остаётся
-    за `column_config` (он имеет приоритет над Styler — так требует
-    документация Streamlit 1.64), поэтому `LinkColumn` «Витро» и
-    `NumberColumn` «№ группы» продолжают работать.
-    """
+def _repeated_numbers(df: pd.DataFrame, col: str) -> set:
+    """Номера групп, которые встречаются в срезе больше одного раза."""
     if df is None or df.empty or col not in df.columns:
-        return df
-
+        return set()
     numbers = pd.to_numeric(df[col], errors="coerce")
     counts = numbers.dropna().value_counts()
-    repeated = sorted(float(v) for v in counts[counts > 1].index)
-    if not repeated:
+    return {float(v) for v in counts[counts > 1].index}
+
+
+def row_backgrounds(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
+                    zebra_bg: str = ZEBRA_BG,
+                    group_bg: str = GROUP_BG) -> list:
+    """CSS-фон каждой строки среза — по порядку строк (позиция, не индекс).
+
+    Сначала зебра: позиции 0, 2, 4… получают `zebra_bg`, нечётные —
+    пустую строку (фон Streamlit остаётся как есть). Поверх зебры —
+    подсветка группы: строка, чей № группы повторяется в срезе, всегда
+    получает один и тот же `group_bg`, поэтому зебра её не перебивает
+    и цвет группы одинаков у всех её строк.
+
+    Пустой срез → пустой список (не падает).
+    """
+    backgrounds = [zebra_bg if pos % 2 == 0 else ""
+                   for pos in range(len(df) if df is not None else 0)]
+    repeated = _repeated_numbers(df, col)
+    if not repeated or not backgrounds:
+        return backgrounds
+
+    numbers = pd.to_numeric(df[col], errors="coerce")
+    for pos, value in enumerate(numbers.tolist()):
+        num = group_number(value)
+        if num is not None and num in repeated:
+            backgrounds[pos] = group_bg
+    return backgrounds
+
+
+def zebra_style(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
+                zebra_bg: str = ZEBRA_BG, group_bg: str = GROUP_BG):
+    """Ненавязчивая зебра строк + приглушённая подсветка групп.
+
+    Одна функция на оба больших среза — «Все замечания — все авторы»
+    (vitro/ui/authors.py) и результаты поиска (vitro/ui/search.py).
+
+    Что рисует (фон ставится на ВСЕ ячейки строки одинаково, чтобы не было
+    «пятен» от соседних стилей):
+      * чётные строки (позиции 0, 2, 4…) — очень светлый серо-голубой
+        `zebra_bg` (#F6F8FA), нечётные — без заливки;
+      * строки, чей № группы повторяется в срезе, — спокойный голубой
+        `group_bg` (#E4EEF9) поверх зебры: цвет группы одинаков у всех её
+        строк и не зависит от позиции строки.
+
+    Возвращает `pandas.Styler` для любого непустого среза; пустой срез
+    (и `None`) возвращается как есть — Styler на пустой таблице не нужен.
+    Одна строка, таблица без колонки «№ группы», срез без групп и
+    повторяющийся индекс не падают.
+
+    Только фон, никакого форматирования значений: форматирование остаётся
+    за `column_config` (для `st.dataframe`/`st.data_editor` Styler нужен
+    именно для цвета — см. документацию Streamlit 1.64), поэтому
+    `LinkColumn` «Витро», `NumberColumn` «№ группы» и `DatetimeColumn`
+    «Создано» продолжают работать.
+    """
+    if df is None or df.empty:
         return df
 
-    colours = {
-        num: palette[i % len(palette)]
-        for i, num in enumerate(repeated)
-    }
+    # `Styler.apply` не работает с неуникальным индексом (KeyError),
+    # а срез после фильтров может прийти с повторами. Индекс в таблицах
+    # скрыт (`hide_index=True`), поэтому сбрасываем его только при повторах.
+    frame = df if df.index.is_unique else df.reset_index(drop=True)
 
-    def _row_style(row) -> list[str]:
-        num = group_number(row[col])
-        css = colours.get(num, "") if num is not None else ""
-        return [f"background-color: {css}" if css else ""] * len(row)
+    backgrounds = row_backgrounds(frame, col=col, zebra_bg=zebra_bg,
+                                  group_bg=group_bg)
+    css_frame = pd.DataFrame(
+        [[f"background-color: {css}" if css else ""] * len(frame.columns)
+         for css in backgrounds],
+        index=frame.index, columns=frame.columns,
+    )
 
-    return df.style.apply(_row_style, axis=1)
+    def _apply(_frame) -> pd.DataFrame:
+        return css_frame
+
+    return frame.style.apply(_apply, axis=None)
+
+
+def highlight_groups(df: pd.DataFrame, col: str = GROUP_TABLE_COL):
+    """Прежнее имя подсветки групп — теперь это `zebra_style`.
+
+    Имя и первые два аргумента оставлены рабочими, чтобы не переписывать
+    вызовы: подсветка групп больше не отдельная операция, а часть зебры
+    (владелец просил одну ненавязчивую разметку, а не палитру по номерам
+    групп). Палитры по номерам группы больше нет — если владелец попросит
+    разные цвета, вернём отдельным параметром.
+    """
+    return zebra_style(df, col=col)
