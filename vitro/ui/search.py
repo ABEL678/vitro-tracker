@@ -15,7 +15,7 @@ import io
 import pandas as pd
 import streamlit as st
 
-from vitro import exclusions
+from vitro import exclusions, groups
 from vitro.ui._utils import export_filename
 from vitro.sqlite_db import get_conn
 from vitro._cache import versioned_cache
@@ -86,6 +86,7 @@ def _search_comments(query: str,
             c.author AS "Автор",
             strftime('%d.%m.%Y %H:%M:%S', c.created) AS "Создано",
             c.category AS "Категория",
+            c.vitro_group_num AS vitro_group_num,
             d.vitro_guid AS vitro_guid,
             d.vitro_version AS vitro_version
         FROM comments c
@@ -168,7 +169,8 @@ def _export_to_excel(df: pd.DataFrame, query: str) -> bytes:
     """Формирует XLSX в память и возвращает байты."""
     buf = io.BytesIO()
 
-    drop_cols = ["discipline", "section", "vitro_guid", "vitro_version"]
+    drop_cols = ["discipline", "section", "vitro_guid", "vitro_version",
+                 "vitro_group_num", "_group_key"]
     export_df = df.drop(columns=drop_cols, errors="ignore").copy()
 
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
@@ -297,6 +299,35 @@ def render():
         st.warning(f"Ничего не найдено по запросу «{query}» с текущими фильтрами.")
         return
 
+    # «Группа замечаний» (П1): составной ключ <марка комплекта>-<№ группы>,
+    # например «АС2-1». Голый номер группы не используется — у разных
+    # комплектов нумерация своя.
+    df = groups.add_group_key(df, num_col=groups.GROUP_NUM_COL)
+    group_opts = groups.group_options(df, num_col=groups.GROUP_NUM_COL)
+
+    # Список групп зависит от результатов поиска: старый выбор, которого
+    # больше нет в новом срезе, сбрасываем до отрисовки виджета.
+    _stale_group = st.session_state.get("search_group")
+    if _stale_group:
+        st.session_state["search_group"] = [
+            v for v in _stale_group if v in group_opts
+        ]
+
+    sel_group = st.multiselect(
+        "Группа замечаний",
+        options=group_opts,
+        placeholder="Все группы",
+        key="search_group",
+        help="Пара «марка комплекта — № группы из Витрокад», например АС2-1. "
+             "Список групп собирается по текущим результатам поиска.",
+    )
+    if sel_group:
+        df = groups.filter_by_group_keys(df, tuple(sel_group),
+                                         num_col=groups.GROUP_NUM_COL)
+        if df.empty:
+            st.warning("По выбранным группам замечаний ничего не найдено.")
+            return
+
     # Фильтр по марке (блок 2 шифра) — в Python после SQL
     marka_t = (sel_marka or "").strip()
     if marka_t:
@@ -315,7 +346,9 @@ def render():
     st.divider()
 
     # --- Таблица ---
-    table_df = df.drop(columns=["discipline", "section"], errors="ignore").copy()
+    table_df = df.drop(
+        columns=["discipline", "section", "vitro_group_num", "_group_key"],
+        errors="ignore").copy()
 
     # Собираем прямую ссылку на замечание в Витро
     if "vitro_guid" in table_df.columns and "vitro_version" in table_df.columns:

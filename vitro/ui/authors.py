@@ -19,7 +19,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from vitro import exclusions
+from vitro import exclusions, groups
 from vitro.sqlite_db import get_conn, update_category_safe
 from vitro._cache import versioned_cache
 from vitro.disciplines import discipline_name
@@ -101,6 +101,31 @@ def _collapse_repeats(df: pd.DataFrame,
 def _load_all_categorized() -> pd.DataFrame:
     from vitro.ui.deadlines import _load_all_categorized as _src
     return _src()
+
+
+@versioned_cache(600)
+def _load_group_nums() -> dict:
+    """№ группы замечаний по ID замечания (`comments.vitro_group_num`).
+
+    Общий загрузчик `_load_all_categorized` этих полей не отдаёт (единый
+    источник истины не трогаем), поэтому номера групп берутся отдельным
+    дешёвым запросом и навешиваются на срез по ID. Пока синхронизация не
+    принесла группы, словарь пуст — всё попадает в «— Без группы —».
+    """
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, vitro_group_num FROM comments "
+                "WHERE vitro_group_num IS NOT NULL"
+            ).fetchall()
+    except Exception:  # noqa: BLE001 — БД без миграции не роняет вкладку
+        return {}
+    return {r["id"]: r["vitro_group_num"] for r in rows}
+
+
+def _with_group_keys(df: pd.DataFrame) -> pd.DataFrame:
+    """Срез + колонка `_group_key` («АС2-1»; "" — группы нет)."""
+    return groups.add_group_key(df, nums=_load_group_nums())
 
 
 # ---------------------------------------------------------------------------
@@ -205,7 +230,8 @@ def _load_authors(disciplines: tuple = (), sections: tuple = (),
                    sheet_groups: tuple = (),
                    remark_statuses: tuple = (),
                    marka: str = "",
-                   block_codes: tuple = ()) -> pd.DataFrame:
+                   block_codes: tuple = (),
+                   group_keys: tuple = ()) -> pd.DataFrame:
     df = _load_all_categorized()
     df = _filter_by_hierarchy(df, disciplines, sections, kits,
                                sheet_groups, remark_statuses, marka,
@@ -213,6 +239,12 @@ def _load_authors(disciplines: tuple = (), sections: tuple = (),
 
     if df.empty:
         return pd.DataFrame()
+
+    # «Группа замечаний»: <марка комплекта>-<№ группы> (П1)
+    if group_keys:
+        df = groups.filter_by_group_keys(_with_group_keys(df), group_keys)
+        if df.empty:
+            return pd.DataFrame()
 
     # Просрочено им (заказчик не рассмотрел > 10 р.д.)
     customers = df[df["holder"] == "customer"]
@@ -1471,11 +1503,29 @@ def _render_analytics_tab():
     df_all = _filter_by_hierarchy(df_all, disc_t, sect_t, kit_t,
                                    sheet_groups_t, remark_statuses_t,
                                    marka_t, block_codes)
+
+    # «Группа замечаний» (П1): составной ключ <марка комплекта>-<№ группы>,
+    # например «АС2-1». Фильтр только на этой вкладке (решение владельца);
+    # состав колонок таблицы «Все замечания» НЕ меняется.
+    df_keyed = _with_group_keys(df_all)
+    sel_group = st.multiselect(
+        "Группа замечаний",
+        options=groups.group_options(df_keyed),
+        placeholder="Все группы",
+        key="authors_group",
+        help="Пара «марка комплекта — № группы из Витрокад», например АС2-1. "
+             "Голый номер группы не используется: у разных комплектов "
+             "нумерация своя.",
+    )
+    if sel_group:
+        df_all = groups.filter_by_group_keys(df_keyed, tuple(sel_group))
+
     # Пустая база → DataFrame без колонок; обращение к "holder" падало
     if df_all.empty:
         _render_kpi(df_all, df_all)
         df = _load_authors(disc_t, sect_t, kit_t, sheet_groups_t,
-                           remark_statuses_t, marka_t, block_codes)
+                           remark_statuses_t, marka_t, block_codes,
+                           tuple(sel_group))
         st.info("Нет данных по авторам с учётом фильтров.")
         return
     df_ours = df_all[df_all["holder"] == "ours"]
@@ -1483,7 +1533,8 @@ def _render_analytics_tab():
     _render_kpi(df_all, df_ours)
 
     df = _load_authors(disc_t, sect_t, kit_t, sheet_groups_t,
-                        remark_statuses_t, marka_t, block_codes)
+                        remark_statuses_t, marka_t, block_codes,
+                        tuple(sel_group))
     if df.empty:
         st.info("Нет данных по авторам с учётом фильтров.")
         return
