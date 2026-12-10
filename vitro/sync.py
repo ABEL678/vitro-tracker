@@ -142,6 +142,8 @@ def refresh_data(verbose: bool = True,
         "author":   authors.get(c.get("VitroBaseCommentAuthor"), ""),
         "created":  c.get("Created"),
         "fix_date": c.get("VitroBaseCommentFixDate"),
+        "group_num": c.get("VitroBaseLibraryItemGroupNum"),
+        "group_id": c.get("VitroBaseLibraryItemGroupId"),
     } for c in raw_comments]
 
     # 3. Комплекты
