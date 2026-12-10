@@ -123,9 +123,9 @@ def _load_group_nums() -> dict:
     return {r["id"]: r["vitro_group_num"] for r in rows}
 
 
-def _with_group_keys(df: pd.DataFrame) -> pd.DataFrame:
-    """Срез + колонка `_group_key` («АС2-1»; "" — группы нет)."""
-    return groups.add_group_key(df, nums=_load_group_nums())
+def _with_group_num(df: pd.DataFrame) -> pd.DataFrame:
+    """Срез + числовая колонка «№ группы» (float, NaN — группы нет)."""
+    return groups.add_group_num(df, nums=_load_group_nums())
 
 
 # ---------------------------------------------------------------------------
@@ -231,7 +231,7 @@ def _load_authors(disciplines: tuple = (), sections: tuple = (),
                    remark_statuses: tuple = (),
                    marka: str = "",
                    block_codes: tuple = (),
-                   group_keys: tuple = ()) -> pd.DataFrame:
+                   groups_sel: tuple = ()) -> pd.DataFrame:
     df = _load_all_categorized()
     df = _filter_by_hierarchy(df, disciplines, sections, kits,
                                sheet_groups, remark_statuses, marka,
@@ -240,9 +240,10 @@ def _load_authors(disciplines: tuple = (), sections: tuple = (),
     if df.empty:
         return pd.DataFrame()
 
-    # «Группа замечаний»: <марка комплекта>-<№ группы> (П1)
-    if group_keys:
-        df = groups.filter_by_group_keys(_with_group_keys(df), group_keys)
+    # «№ группы»: номер группы из Витрокад (1, 2, 1.5 …), не составной ключ.
+    # Выбор группы показывает ВСЕ замечания этого номера.
+    if groups_sel:
+        df = groups.filter_by_group(_with_group_num(df), groups_sel)
         if df.empty:
             return pd.DataFrame()
 
@@ -501,8 +502,18 @@ def _to_msk(series):
 
 
 def _order_comment_columns(view: pd.DataFrame) -> pd.DataFrame:
-    """Ставит колонки в порядок ТЗ; неожиданные колонки — в конец."""
+    """Ставит колонки в порядок ТЗ; неожиданные колонки — в конец.
+
+    «№ группы» — отдельный идентификатор (не часть «ID»): ставится сразу
+    после «ID», когда срез пришёл с номерами групп. `_COMMENTS_COLUMNS`
+    остаётся опорным порядком без группы — так же, как и раньше, колонка
+    появляется только если она есть в данных.
+    """
     head = [c for c in _COMMENTS_COLUMNS if c in view.columns]
+    if groups.GROUP_TABLE_COL in view.columns and "ID" in head:
+        head.insert(head.index("ID") + 1, groups.GROUP_TABLE_COL)
+    elif groups.GROUP_TABLE_COL in view.columns:
+        head.insert(0, groups.GROUP_TABLE_COL)
     tail = [c for c in view.columns if c not in head]
     return view[head + tail]
 
@@ -522,6 +533,7 @@ def _build_comments_view(df: pd.DataFrame) -> pd.DataFrame:
     """Таблица замечаний для drilldown — по текущим фильтрам."""
     cols = ["id", "discipline", "complex", "sheet", "comment",
             "status", "doc_status", "created", "category",
+            groups.GROUP_TABLE_COL,
             "vitro_guid", "vitro_version"]
     cols = [c for c in cols if c in df.columns]
     view = df[cols].copy()
@@ -672,11 +684,30 @@ def _render_drilldown(df: pd.DataFrame, df_ours: pd.DataFrame):
     if details.empty:
         st.info("У автора нет замечаний.")
         return
+
+    # «№ группы» — числовая колонка: сортировка по клику идёт как по числу,
+    # пустые группы стабильно уходят в конец. Подсветка — мягкий фон строк,
+    # чей номер группы встречается в срезе больше одного раза (Styler только
+    # для цвета; форматы значений остаются за column_config).
+    details = groups.sort_by_group(details)
+    shown = groups.highlight_groups(details)
+    has_groups = (
+        groups.GROUP_TABLE_COL in details.columns
+        and bool(details[groups.GROUP_TABLE_COL].notna().any())
+    )
+
     st.dataframe(
-        details, width='stretch', hide_index=True,
+        shown, width='stretch', hide_index=True,
         height=500,
         column_config={
             "Замечание": st.column_config.TextColumn(width=480),
+            "№ группы": st.column_config.NumberColumn(
+                "№ группы",
+                format="%g",
+                width=90,
+                help="Номер группы замечаний из Витрокад. "
+                     "Пусто — замечание без группы.",
+            ),
             "Витро": st.column_config.LinkColumn(
                 "Витро",
                 display_text="🔗 Открыть",
@@ -692,6 +723,11 @@ def _render_drilldown(df: pd.DataFrame, df_ours: pd.DataFrame):
             ),
         },
     )
+    if has_groups:
+        st.caption(
+            "Строки с одинаковым № группы подсвечены: это замечания одной "
+            "группы (по номеру), даже если они на разных комплектах."
+        )
 
     # Выгрузка: полный отфильтрованный список (не только 500 показанных строк).
     # Даты уходят в файл настоящими датами Excel — формат ячейки «ДД.ММ.ГГГГ ЧЧ:ММ».
@@ -1294,6 +1330,7 @@ def _export_rows_to_excel(df: pd.DataFrame) -> bytes:
         "Группа": 32,
         "Дисциплина": 12,
         "ID": 10,
+        "№ группы": 11,
         "Комплект": 24,
         "Лист": 22,
         "Замечание": 70,
@@ -1504,21 +1541,32 @@ def _render_analytics_tab():
                                    sheet_groups_t, remark_statuses_t,
                                    marka_t, block_codes)
 
-    # «Группа замечаний» (П1): составной ключ <марка комплекта>-<№ группы>,
-    # например «АС2-1». Фильтр только на этой вкладке (решение владельца);
-    # состав колонок таблицы «Все замечания» НЕ меняется.
-    df_keyed = _with_group_keys(df_all)
+    # «№ группы» (требование владельца): отдельный идентификатор рядом с ID.
+    # Показываем РЕАЛЬНЫЙ номер группы из Витрокад (1, 2, 1.5…) и фильтруем
+    # по нему; одинаковый номер в разных комплектах — одна группа.
+    df_all = _with_group_num(df_all)
+    group_opts = groups.group_options(df_all)
+
+    # Список групп зависит от среза: старый выбор, которого больше нет,
+    # сбрасываем до отрисовки виджета.
+    _stale_group = st.session_state.get("authors_group")
+    if _stale_group:
+        st.session_state["authors_group"] = [
+            v for v in _stale_group if v in group_opts
+        ]
+
     sel_group = st.multiselect(
-        "Группа замечаний",
-        options=groups.group_options(df_keyed),
+        "№ группы замечаний",
+        options=group_opts,
+        format_func=groups.group_label,
         placeholder="Все группы",
         key="authors_group",
-        help="Пара «марка комплекта — № группы из Витрокад», например АС2-1. "
-             "Голый номер группы не используется: у разных комплектов "
-             "нумерация своя.",
+        help="Номер группы из Витрокад: 1, 2, 1.5… Пункт «— Без группы —» — "
+             "замечания без группы. Выбор показывает ВСЕ замечания этого "
+             "номера, в том числе на разных комплектах.",
     )
     if sel_group:
-        df_all = groups.filter_by_group_keys(df_keyed, tuple(sel_group))
+        df_all = groups.filter_by_group(df_all, tuple(sel_group))
 
     # Пустая база → DataFrame без колонок; обращение к "holder" падало
     if df_all.empty:

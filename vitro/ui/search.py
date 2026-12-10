@@ -43,6 +43,20 @@ STATUSES = [
     "К обсуждению", "Выполнено", "Закрыто", "Аннулировано",
 ]
 
+# Порядок колонок таблицы результатов: «№ группы» — сразу после «ID»
+# (требование владельца). Остальные колонки — как были.
+_SEARCH_COLUMNS = [
+    "ID", groups.GROUP_TABLE_COL, "Комплект", "Лист", "Название листа",
+    "Замечание", "Статус", "Автор", "Создано", "Категория", "Витро",
+]
+
+
+def _order_search_columns(view: pd.DataFrame) -> pd.DataFrame:
+    """Порядок колонок результатов: ТЗ владельца, неожиданные — в конец."""
+    head = [c for c in _SEARCH_COLUMNS if c in view.columns]
+    tail = [c for c in view.columns if c not in head]
+    return view[head + tail]
+
 
 # ---------------------------------------------------------------------------
 #  Справочники — общий модуль _filters.py (дисциплины / разделы / комплекты),
@@ -170,8 +184,9 @@ def _export_to_excel(df: pd.DataFrame, query: str) -> bytes:
     buf = io.BytesIO()
 
     drop_cols = ["discipline", "section", "vitro_guid", "vitro_version",
-                 "vitro_group_num", "_group_key"]
+                 "vitro_group_num"]
     export_df = df.drop(columns=drop_cols, errors="ignore").copy()
+    export_df = _order_search_columns(export_df)
 
     with pd.ExcelWriter(buf, engine="openpyxl") as writer:
         export_df.to_excel(writer, index=False, sheet_name="Результаты поиска")
@@ -299,10 +314,10 @@ def render():
         st.warning(f"Ничего не найдено по запросу «{query}» с текущими фильтрами.")
         return
 
-    # «Группа замечаний» (П1): составной ключ <марка комплекта>-<№ группы>,
-    # например «АС2-1». Голый номер группы не используется — у разных
-    # комплектов нумерация своя.
-    df = groups.add_group_key(df, num_col=groups.GROUP_NUM_COL)
+    # «№ группы» (требование владельца): отдельный идентификатор рядом с ID.
+    # Номер группы реальный, из Витрокад (1, 2, 1.5…); одинаковый номер
+    # в разных комплектах — одна группа, по комплекту ничего не разделяем.
+    df = groups.add_group_num(df, num_col=groups.GROUP_NUM_COL)
     group_opts = groups.group_options(df, num_col=groups.GROUP_NUM_COL)
 
     # Список групп зависит от результатов поиска: старый выбор, которого
@@ -314,18 +329,20 @@ def render():
         ]
 
     sel_group = st.multiselect(
-        "Группа замечаний",
+        "№ группы замечаний",
         options=group_opts,
+        format_func=groups.group_label,
         placeholder="Все группы",
         key="search_group",
-        help="Пара «марка комплекта — № группы из Витрокад», например АС2-1. "
-             "Список групп собирается по текущим результатам поиска.",
+        help="Номер группы из Витрокад: 1, 2, 1.5… Пункт «— Без группы —» — "
+             "замечания без группы. Список групп собирается по текущим "
+             "результатам поиска; выбор показывает ВСЕ замечания номера.",
     )
     if sel_group:
-        df = groups.filter_by_group_keys(df, tuple(sel_group),
-                                         num_col=groups.GROUP_NUM_COL)
+        df = groups.filter_by_group(df, tuple(sel_group),
+                                    num_col=groups.GROUP_NUM_COL)
         if df.empty:
-            st.warning("По выбранным группам замечаний ничего не найдено.")
+            st.warning("По выбранным номерам групп ничего не найдено.")
             return
 
     # Фильтр по марке (блок 2 шифра) — в Python после SQL
@@ -347,7 +364,7 @@ def render():
 
     # --- Таблица ---
     table_df = df.drop(
-        columns=["discipline", "section", "vitro_group_num", "_group_key"],
+        columns=["discipline", "section", "vitro_group_num"],
         errors="ignore").copy()
 
     # Собираем прямую ссылку на замечание в Витро
@@ -363,13 +380,30 @@ def render():
     else:
         table_df["Витро"] = ""
 
+    # «№ группы» — сразу после «ID» (порядок остальных колонок не меняем).
+    table_df = _order_search_columns(table_df)
+
+    # Числовая колонка: сортировка по клику идёт как по числу; пустые
+    # группы стабильно уходят в конец. Подсветка — мягкий фон строк, чей
+    # номер группы встречается больше одного раза (Styler только за цвет,
+    # форматы значений остаются за column_config).
+    table_df = groups.sort_by_group(table_df)
+    table_shown = groups.highlight_groups(table_df)
+
     st.dataframe(
-        table_df,
+        table_shown,
         width='stretch',
         hide_index=True,
         height=600,
         row_height=44,
         column_config={
+            "№ группы": st.column_config.NumberColumn(
+                "№ группы",
+                format="%g",
+                width=90,
+                help="Номер группы замечаний из Витрокад. "
+                     "Пусто — замечание без группы.",
+            ),
             "Замечание":     st.column_config.TextColumn(width=520),
             "Название листа": st.column_config.TextColumn(width=420),
             "Создано":       st.column_config.TextColumn(width=140),
@@ -381,6 +415,12 @@ def render():
             ),
         },
     )
+    if (groups.GROUP_TABLE_COL in table_df.columns
+            and bool(table_df[groups.GROUP_TABLE_COL].notna().any())):
+        st.caption(
+            "Строки с одинаковым № группы подсвечены: это замечания одной "
+            "группы (по номеру), даже если они на разных комплектах."
+        )
 
     st.caption(
         f"Показано **{len(table_df):,}** из **{len(df):,}** найденных строк "

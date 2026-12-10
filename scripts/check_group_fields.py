@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
 """
-Проверка «№ группы замечаний» сквозь цепочку (П1).
+Проверка «№ группы замечаний» (П1b — переделка после замечания владельца).
+
+Владелец: «выделять и сортировать № групп замечаний; каждое замечание имеет
+ID и № группы — это два разных идентификатора». Поэтому проверяем НОМЕР
+группы (1, 2, 1.5, «— Без группы —»), а не составной ключ «АС2-1».
 
 Что проверяет:
-A. Ключ группы: group_key("АС2", 1) == "АС2-1",
-   group_key("АС2", 1.5) == "АС2-1.5", group_key("АС2", None) == "".
+A. Подпись номера группы: group_label(1) == "1", group_label(12.0) == "12",
+   group_label(1.5) == "1.5", group_label(None) == "— Без группы —";
+   составного ключа (`group_key`) в модуле больше нет.
 B. Марка комплекта: marka_from_complex("АТ-РД-АС2-С-00") == "АС2";
-   мусорный шифр не роняет функцию.
-C. Фильтр по группам на синтетическом DataFrame возвращает ожидаемое
-   подмножество, включая отдельный пункт «— Без группы —».
-D. Миграция идемпотентна: на КОПИИ боевой БД (VACUUM INTO → data/_tmp/)
+   мусорный шифр не роняет функцию (утилита оставлена на будущее).
+C. Фильтр по номеру группы на синтетическом DataFrame: выбор возвращает
+   ВСЕ замечания этого номера, в том числе на разных комплектах;
+   «— Без группы —» — отдельный пункт.
+D. Колонка «№ группы» числовая (float + NaN) и сортировка ставит пустые
+   группы в конец.
+E. Подсветка одинаковых групп: Styler красит строки повторяющихся групп,
+   разными цветами соседние группы; пустой срез и срез без групп не падают.
+F. Миграция идемпотентна: на КОПИИ боевой БД (VACUUM INTO → data/_tmp/)
    init_db() вызывается дважды без ошибок, колонки vitro_group_num /
    vitro_group_id появляются.
-E. Путь записи БД: save_all() на копии сохраняет номер и GUID группы.
-F. Боевые данные не тронуты: count(*) по comments/documents в
+G. Путь записи БД: save_all() на копии сохраняет номер и GUID группы.
+H. Боевые данные не тронуты: count(*) по comments/documents в
    data/vitro.db до и после теста одинаковы (боевая БД открывается
    только на чтение: file:...?mode=ro).
 
@@ -26,11 +36,13 @@ F. Боевые данные не тронуты: count(*) по comments/documen
 from __future__ import annotations
 
 import os
-import shutil
+import re
 import sqlite3
 import sys
 import time
 from pathlib import Path
+
+import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -84,40 +96,54 @@ def make_db_copy() -> Path:
     return copy_path
 
 
+def styled_rows(html: str) -> set[int]:
+    """Номера строк, которым Styler назначил хоть какой-то CSS."""
+    css = html.split("</style>")[0]
+    return {int(m) for m in re.findall(r"_row(\d+)_col", css)}
+
+
 # ---------------------------------------------------------------------------
-#  A. Ключ группы
+#  A. Подпись номера группы
 # ---------------------------------------------------------------------------
-def check_group_key(groups):
-    print("\nA. Составной ключ группы")
-    check('group_key("АС2", 1) == "АС2-1"',
-          groups.group_key("АС2", 1) == "АС2-1",
-          f'получено {groups.group_key("АС2", 1)!r}')
-    check('group_key("АС2", 1.5) == "АС2-1.5"',
-          groups.group_key("АС2", 1.5) == "АС2-1.5",
-          f'получено {groups.group_key("АС2", 1.5)!r}')
-    check('group_key("АС2", 2.0) == "АС2-2" (целое без .0)',
-          groups.group_key("АС2", 2.0) == "АС2-2",
-          f'получено {groups.group_key("АС2", 2.0)!r}')
-    check('group_key("АС2", None) == ""',
-          groups.group_key("АС2", None) == "",
-          f'получено {groups.group_key("АС2", None)!r}')
-    check('group_key("АС2", "") == ""',
-          groups.group_key("АС2", "") == "",
-          f'получено {groups.group_key("АС2", "")!r}')
-    check("group_key без марки не собирается (номер не смешивает комплекты)",
-          groups.group_key("", 1) == "",
-          f'получено {groups.group_key("", 1)!r}')
-    print(f"  UNKNOWN_GROUP = {groups.UNKNOWN_GROUP!r}")
-    check("UNKNOWN_GROUP — отдельный пункт фильтра",
+def check_group_label(groups):
+    print("\nA. Подпись номера группы (group_label)")
+    cases = [
+        (1, "1", "целое без хвоста .0"),
+        (12.0, "12", "float-целое без хвоста .0"),
+        (1.5, "1.5", "дробный номер как есть"),
+        ("2", "2", "число строкой"),
+        ("1.5", "1.5", "дробное строкой"),
+        (None, groups.UNKNOWN_GROUP, "пусто → «— Без группы —»"),
+        ("", groups.UNKNOWN_GROUP, "пустая строка → «— Без группы —»"),
+        (float("nan"), groups.UNKNOWN_GROUP, "NaN → «— Без группы —»"),
+    ]
+    for value, etalon, why in cases:
+        got = groups.group_label(value)
+        check(f"group_label({value!r}) == {etalon!r} ({why})",
+              got == etalon, f"получено {got!r}")
+
+    check("UNKNOWN_GROUP == «— Без группы —»",
           groups.UNKNOWN_GROUP == "— Без группы —",
-          f'получено {groups.UNKNOWN_GROUP!r}')
+          f"получено {groups.UNKNOWN_GROUP!r}")
+    check("UNKNOWN_GROUP проходит через group_label без изменений "
+          "(для format_func мультиселекта)",
+          groups.group_label(groups.UNKNOWN_GROUP) == groups.UNKNOWN_GROUP,
+          f"получено {groups.group_label(groups.UNKNOWN_GROUP)!r}")
+
+    check("составного ключа <марка>-<номер> в UI-пути больше нет "
+          "(функции group_key нет в модуле)",
+          not hasattr(groups, "group_key"), "group_key всё ещё есть")
+    check("group_number(1.5) == 1.5, group_number(None) is None",
+          groups.group_number(1.5) == 1.5
+          and groups.group_number(None) is None,
+          f"{groups.group_number(1.5)!r}, {groups.group_number(None)!r}")
 
 
 # ---------------------------------------------------------------------------
-#  B. Марка из шифра комплекта
+#  B. Марка из шифра комплекта (утилита на будущее)
 # ---------------------------------------------------------------------------
 def check_marka(groups):
-    print("\nB. Марка комплекта из шифра")
+    print("\nB. Марка комплекта из шифра (утилита, в фильтре не участвует)")
     got = groups.marka_from_complex("АТ-РД-АС2-С-00")
     check('marka_from_complex("АТ-РД-АС2-С-00") == "АС2"',
           got == "АС2", f"получено {got!r}")
@@ -132,55 +158,61 @@ def check_marka(groups):
 
 
 # ---------------------------------------------------------------------------
-#  C. Фильтр на синтетическом DataFrame
+#  C. Фильтр по номеру группы
 # ---------------------------------------------------------------------------
-def probe_frame():
-    import pandas as pd
-
+def probe_frame() -> pd.DataFrame:
+    """Срез как из БД: один и тот же номер группы у РАЗНЫХ комплектов."""
     return pd.DataFrame({
         "id": [1, 2, 3, 4, 5],
         "complex": [
-            "АТ-РД-АС2-С-00",   # группа 1   → АС2-1
-            "АТ-РД-АС2-С-00",   # группа 1.5 → АС2-1.5
-            "АТ-РД-КЖ1-1-00",   # группа 1   → КЖ1-1 (другой комплект!)
-            "АТ-РД-КЖ1-1-00",   # без группы  → ""
-            "АТ-РД-АС2-С-00",   # без группы  → ""
+            "АТ-РД-АС2-С-00",   # группа 1
+            "АТ-РД-АС2-С-00",   # группа 1.5
+            "АТ-РД-КЖ1-1-00",   # группа 1 — другой комплект
+            "АТ-РД-КЖ1-1-00",   # без группы
+            "АТ-РД-АС2-С-00",   # без группы
         ],
         "vitro_group_num": [1.0, 1.5, 1.0, None, None],
     })
 
 
 def check_filter(groups):
-    print("\nC. Фильтр по группам на синтетическом DataFrame")
+    print("\nC. Фильтр по номеру группы")
     df = probe_frame()
-    keyed = groups.add_group_key(df)
-    keys = list(keyed["_group_key"])
-    etalon = ["АС2-1", "АС2-1.5", "КЖ1-1", "", ""]
-    check("ключи по строкам", keys == etalon, f"получено {keys}")
+
+    numbered = groups.add_group_num(df)
+    vals = numbered[groups.GROUP_TABLE_COL].tolist()
+    print(f"  колонка «{groups.GROUP_TABLE_COL}»: {vals}")
+    check("колонка «№ группы» — числа 1.0, 1.5, 1.0, NaN, NaN",
+          vals[0] == 1.0 and vals[1] == 1.5 and vals[2] == 1.0
+          and pd.isna(vals[3]) and pd.isna(vals[4]), f"получено {vals}")
+    check("колонка «№ группы» числовая (float), а не текст",
+          pd.api.types.is_float_dtype(numbered[groups.GROUP_TABLE_COL]),
+          f"dtype={numbered[groups.GROUP_TABLE_COL].dtype}")
 
     opts = groups.group_options(df)
-    print(f"  варианты фильтра: {opts}")
-    check("варианты отсортированы и «Без группы» в конце",
-          opts == ["АС2-1", "АС2-1.5", "КЖ1-1", groups.UNKNOWN_GROUP],
-          f"получено {opts}")
+    print(f"  варианты фильтра: {opts} → подписи "
+          f"{[groups.group_label(o) for o in opts]}")
+    check("варианты — реальные номера среза + «— Без группы —» в конце",
+          opts == [1.0, 1.5, groups.UNKNOWN_GROUP], f"получено {opts}")
+    check("подписи вариантов: «1», «1.5», «— Без группы —»",
+          [groups.group_label(o) for o in opts]
+          == ["1", "1.5", groups.UNKNOWN_GROUP],
+          f"получено {[groups.group_label(o) for o in opts]}")
 
-    sub = groups.filter_by_group_keys(df, ("АС2-1",))
-    check("фильтр «АС2-1» → только замечания группы АС2-1 (не КЖ1-1)",
-          list(sub["id"]) == [1], f"получено {list(sub['id'])}")
-
-    sub = groups.filter_by_group_keys(df, ("АС2-1", "КЖ1-1"))
-    check("фильтр по двум группам → id 1 и 3",
+    sub = groups.filter_by_group(df, (1.0,))
+    check("фильтр по номеру 1 → ВСЕ строки номера, включая другой комплект "
+          "(id 1 и 3, комплекты не разделяются)",
           list(sub["id"]) == [1, 3], f"получено {list(sub['id'])}")
 
-    sub = groups.filter_by_group_keys(df, (groups.UNKNOWN_GROUP,))
-    check("фильтр «— Без группы —» → id 4 и 5 (не «0», не «None»)",
+    sub = groups.filter_by_group(df, (groups.UNKNOWN_GROUP,))
+    check("фильтр «— Без группы —» → id 4 и 5 (не «0», не 'None')",
           list(sub["id"]) == [4, 5], f"получено {list(sub['id'])}")
 
-    sub = groups.filter_by_group_keys(df, ("АС2-1", groups.UNKNOWN_GROUP))
-    check("смешанный выбор → id 1, 4, 5",
-          list(sub["id"]) == [1, 4, 5], f"получено {list(sub['id'])}")
+    sub = groups.filter_by_group(df, (1.5, groups.UNKNOWN_GROUP))
+    check("смешанный выбор (1.5 + без группы) → id 2, 4, 5",
+          list(sub["id"]) == [2, 4, 5], f"получено {list(sub['id'])}")
 
-    same = groups.filter_by_group_keys(df, ())
+    same = groups.filter_by_group(df, ())
     check("пустой выбор → срез не меняется", len(same) == len(df),
           f"получено {len(same)}")
 
@@ -189,24 +221,94 @@ def check_filter(groups):
     check("срез без колонки группы → все в «— Без группы —»",
           groups.group_options(plain) == [groups.UNKNOWN_GROUP],
           f"получено {groups.group_options(plain)}")
+    check("фильтр «— Без группы —» на срезе без номеров → все строки",
+          len(groups.filter_by_group(plain, (groups.UNKNOWN_GROUP,))) == len(df),
+          "не совпало")
 
     # Номер группы из словаря по ID (путь вкладки «Авторы»)
     nums = {1: 1, 2: 1.5, 3: 1}
-    keyed_map = groups.add_group_key(plain, nums=nums)
-    check("номера групп из словаря по ID",
-          list(keyed_map["_group_key"]) == etalon,
-          f"получено {list(keyed_map['_group_key'])}")
+    numbered_map = groups.add_group_num(plain, nums=nums)
+    mvals = numbered_map[groups.GROUP_TABLE_COL].tolist()
+    check("номера групп из словаря по ID (1; 1.5; 1; NaN; NaN)",
+          mvals[0] == 1.0 and mvals[1] == 1.5 and mvals[2] == 1.0
+          and pd.isna(mvals[3]) and pd.isna(mvals[4]), f"получено {mvals}")
 
 
 # ---------------------------------------------------------------------------
-#  D/E. Миграция на копии БД + путь записи
+#  D. Числовая колонка и сортировка
+# ---------------------------------------------------------------------------
+def check_sorting(groups):
+    print("\nD. Сортировка по номеру группы (пустые — в конец)")
+    df = groups.add_group_num(probe_frame())
+    ordered = groups.sort_by_group(df)
+    ids = list(ordered["id"])
+    print(f"  порядок id после сортировки: {ids}")
+    check("сортировка по числу: 1.0 → 1.5 → пустые в конце",
+          ids == [1, 3, 2, 4, 5], f"получено {ids}")
+    check("сортировка не падает на пустом срезе",
+          groups.sort_by_group(df.head(0)).empty, "срез не пустой")
+    check("сортировка на срезе без групп не падает",
+          len(groups.sort_by_group(df.drop(columns=[groups.GROUP_TABLE_COL])))
+          == len(df), "не совпало")
+
+
+# ---------------------------------------------------------------------------
+#  E. Подсветка одинаковых групп
+# ---------------------------------------------------------------------------
+def check_highlight(groups):
+    print("\nE. Подсветка одинаковых групп")
+    df = groups.add_group_num(probe_frame())
+
+    highlighted = groups.highlight_groups(df)
+    kind = type(highlighted).__name__
+    print(f"  тип результата: {kind}")
+    check("повторяющаяся группа → Styler (подсветка включена)",
+          kind == "Styler", f"получено {kind}")
+    rows = styled_rows(highlighted.to_html())
+    print(f"  подсвеченные строки (индексы): {sorted(rows)}")
+    check("подсвечены строки группы 1 (id 1 и 3, разные комплекты) — "
+          "и только они",
+          rows == {0, 2}, f"получено {sorted(rows)}")
+    check("строка уникальной группы 1.5 и строки без группы не подсвечены",
+          rows.isdisjoint({1, 3, 4}), f"получено {sorted(rows)}")
+
+    # Соседние группы различаются цветом
+    two = pd.DataFrame({
+        "id": [1, 2, 3, 4],
+        groups.GROUP_TABLE_COL: [1.0, 1.0, 2.0, 2.0],
+    })
+    html = groups.highlight_groups(two).to_html()
+    colours = groups.GROUP_PALETTE
+    print(f"  палитра: {colours[:2]} …")
+    check("две разные группы получают разные цвета палитры",
+          html.count(colours[0]) > 0 and html.count(colours[1]) > 0
+          and colours[0] != colours[1],
+          f"вхождений цвета 1: {html.count(colours[0])}, "
+          f"цвета 2: {html.count(colours[1])}")
+
+    # Пустой срез и срез без групп не падают
+    empty = groups.highlight_groups(df.head(0))
+    check("подсветка на пустом срезе не падает",
+          isinstance(empty, pd.DataFrame) and empty.empty,
+          f"получено {type(empty).__name__}")
+
+    no_groups = groups.add_group_num(probe_frame().drop(columns=["vitro_group_num"]))
+    res = groups.highlight_groups(no_groups)
+    check("подсветка на срезе без групп не падает и не красит ничего",
+          isinstance(res, pd.DataFrame), f"получено {type(res).__name__}")
+
+    check("подсветка без колонки «№ группы» не падает",
+          isinstance(groups.highlight_groups(probe_frame()), pd.DataFrame),
+          "получено не DataFrame")
+
+
+# ---------------------------------------------------------------------------
+#  F/G. Миграция на копии БД + путь записи
 # ---------------------------------------------------------------------------
 def check_migration(copy_path: Path):
-    import pandas as pd  # noqa: F401 — нужен save_all/get_conn
-
     from vitro import sqlite_db as db
 
-    print("\nD. Миграция на копии БД (идемпотентность)")
+    print("\nF. Миграция на копии БД (идемпотентность)")
     check("запросы теста идут в копию, а не в боевую БД",
           Path(db.DB_FULL_PATH).resolve() == copy_path.resolve(),
           f"DB_FULL_PATH={db.DB_FULL_PATH}")
@@ -235,7 +337,7 @@ def check_migration(copy_path: Path):
           types.get("vitro_group_num") == "REAL"
           and types.get("vitro_group_id") == "TEXT")
 
-    print("\nE. Путь записи: save_all() на копии")
+    print("\nG. Путь записи: save_all() на копии")
     docs = [
         {"id": 900001, "leaf": "Л-01", "discipline": "КЖ", "section": "КЖ",
          "complex": "АТ-РД-АС2-С-00", "status": "B", "revision": "0",
@@ -282,7 +384,7 @@ def check_migration(copy_path: Path):
 
 
 def main() -> int:
-    print("Проверка «№ группы замечаний» (П1)")
+    print("Проверка «№ группы замечаний» (П1b)")
     if not LIVE_DB.exists():
         print(f"Нет боевой БД {LIVE_DB} — проверка невозможна")
         return 1
@@ -300,12 +402,14 @@ def main() -> int:
     import vitro.groups as groups  # noqa: E402
 
     try:
-        check_group_key(groups)
+        check_group_label(groups)
         check_marka(groups)
         check_filter(groups)
+        check_sorting(groups)
+        check_highlight(groups)
         check_migration(copy_path)
 
-        print("\nF. Боевые данные не меняются")
+        print("\nH. Боевые данные не меняются")
         live_after = live_counts()
         check("count(*) comments до/после теста совпадает",
               live_after[0] == live_before[0],

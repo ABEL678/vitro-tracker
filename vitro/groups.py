@@ -1,39 +1,57 @@
 # vitro/groups.py
 """
-«№ группы замечаний» — составной ключ для показа и фильтрации.
+«№ группы замечаний» — номер группы из Витрокад, БЕЗ составного ключа.
 
-Зачем составной ключ
+Требование владельца
 --------------------
-В Витро у замечания есть номер группы (`VitroBaseLibraryItemGroupNum`,
-Edm.Double, может быть null) и GUID группы (`VitroBaseLibraryItemGroupId`).
-Голый номер группы показывать нельзя: у разных комплектов нумерация
-своя, и «группа 1» стилобата смешается с «группой 1» корпуса.
+«Выделять и сортировать № групп замечаний; каждое замечание имеет ID
+и № группы — это два разных идентификатора».
 
-Поэтому ключ — `<марка комплекта>-<№ группы>`:
-    шифр «АТ-РД-АС2-С-00» + номер 1   →  «АС2-1»
-    тот же шифр + номер 1.5           →  «АС2-1.5»
-    номер пуст (null)                 →  "" (в UI — «— Без группы —»)
+Что это значит для кода
+-----------------------
+В Витро у замечания есть:
+  * `VitroBaseLibraryItemGroupNum` — Edm.Double, номер группы (может быть null);
+  * `VitroBaseLibraryItemGroupId`  — GUID группы строкой.
 
-Марка — 2-й блок шифра (та же логика, что в фильтре «Марка комплекта»,
-`vitro/ui/_filters.py::_extract_2nd_block`; здесь она переиспользуется,
-а не дублируется).
+Показываем и фильтруем именно НОМЕР группы, как он пришёл из Витро:
+    1.0  → «1»        1.5 → «1.5»        12.0 → «12»
+    null → «— Без группы —» (UNKNOWN_GROUP)
+
+Составного ключа вида `<марка>-<номер>` («АС2-1») в этом модуле больше НЕТ:
+владелец его не просил, а одинаковый номер в разных комплектах — это одна
+и та же группа (решение владельца). `marka_from_complex` оставлена как
+утилита на будущее, но из фильтра и колонок она не используется.
 
 Модуль не зависит от Streamlit на уровне импорта: UI-модуль фильтров
-подтягивается лениво (первый вызов), чтобы `vitro.groups` можно было
-импортировать из скриптов проверки без рантайма Streamlit.
+подтягивается лениво (первый вызов `marka_from_complex`), чтобы
+`vitro.groups` можно было импортировать из скриптов проверки.
 """
 
 from __future__ import annotations
 
 import pandas as pd
 
-# Значение «группы нет» для мультиселекта в UI.
+# Значение «группы нет» для мультиселекта в UI и для подписи пустого номера.
 UNKNOWN_GROUP = "— Без группы —"
 
-# Имена колонок БД (см. vitro/sqlite_db.py) и служебной колонки DataFrame.
+# Имена колонок БД (см. vitro/sqlite_db.py).
 GROUP_NUM_COL = "vitro_group_num"
 GROUP_ID_COL = "vitro_group_id"
-GROUP_KEY_COL = "_group_key"
+
+# Колонка-номер в таблицах UI (Все замечания, Поиск). Числовая (float + NaN),
+# чтобы сортировка по клику шла как по числу, а не как по тексту.
+GROUP_TABLE_COL = "№ группы"
+
+# Мягкая палитра подсветки. Цвета присваиваются по порядковому номеру
+# повторяющейся группы (не по индексу строки), поэтому соседние группы
+# различаются, а одна и та же группа во всём срезе — одного цвета.
+GROUP_PALETTE = (
+    "#EEF3FB",   # мягкий голубой
+    "#F3F7EC",   # мягкий зелёный
+    "#FDF2E9",   # мягкий персиковый
+    "#F4EFFA",   # мягкий сиреневый
+    "#EAF6F6",   # мягкий бирюзовый
+)
 
 _UI_FILTERS = None   # ленивая ссылка на vitro.ui._filters
 
@@ -48,7 +66,7 @@ def _ui_filters():
 
 
 # ---------------------------------------------------------------------------
-#  Марка комплекта
+#  Марка комплекта (утилита на будущее, в фильтре не участвует)
 # ---------------------------------------------------------------------------
 def marka_from_complex(complex_code) -> str:
     """2-й блок шифра комплекта в верхнем регистре.
@@ -66,145 +84,180 @@ def marka_from_complex(complex_code) -> str:
 
 
 # ---------------------------------------------------------------------------
-#  Ключ группы
+#  Номер группы: число ↔ подпись
 # ---------------------------------------------------------------------------
-def _num_text(group_num) -> str:
-    """Номер группы → строка без хвостовых нулей: 1.0 → «1», 1.5 → «1.5»."""
-    if group_num is None:
-        return ""
-    if isinstance(group_num, str):
-        return group_num.strip()
+def group_number(value) -> float | None:
+    """Номер группы как число: 1.0 → 1.0, «1.5» → 1.5, None/NaN/мусор → None."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip().replace(",", ".")
+        if not text:
+            return None
+        value = text
     try:
-        value = float(group_num)
+        num = float(value)
     except (TypeError, ValueError):
-        return str(group_num).strip()
-    if value != value:          # NaN
+        return None
+    if num != num:          # NaN
+        return None
+    return num
+
+
+def _num_text(value) -> str:
+    """Номер группы → строка без хвоста «.0»: 1.0 → «1», 1.5 → «1.5»."""
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return ""
+        num = group_number(text)
+        if num is None:
+            return text          # не число — отдаём как есть (например UNKNOWN_GROUP)
+        value = num
+    num = group_number(value)
+    if num is None:
         return ""
-    if value.is_integer():
-        return str(int(value))
-    return f"{value:g}"
+    if num.is_integer():
+        return str(int(num))
+    return f"{num:g}"
 
 
-def group_key(marka, group_num) -> str:
-    """Составной ключ группы `<марка>-<№>`; пустая строка — группы нет.
+def group_label(value) -> str:
+    """Человекочитаемая подпись номера группы.
 
-    `group_key("АС2", 1)` → «АС2-1»
-    `group_key("АС2", 1.5)` → «АС2-1.5»
-    `group_key("АС2", None)` → ""
-    Без марки ключ не собирается (иначе номер смешал бы комплекты).
+    `group_label(1)`   → «1»
+    `group_label(12.0)`→ «12»
+    `group_label(1.5)` → «1.5»
+    `group_label(None)`→ «— Без группы —»
+    Строка (например само `UNKNOWN_GROUP`) возвращается без изменений —
+    так эту функцию можно передавать в `format_func` мультиселекта.
     """
-    num = _num_text(group_num)
-    if not num:
-        return ""
-    marka_t = str(marka).strip().upper() if marka else ""
-    if not marka_t:
-        return ""
-    return f"{marka_t}-{num}"
-
-
-def group_key_from_row(complex_code, group_num) -> str:
-    """Ключ группы прямо из строки: шифр комплекта + номер группы."""
-    return group_key(marka_from_complex(complex_code), group_num)
-
-
-def _sort_key(key: str) -> tuple:
-    """Естественная сортировка ключей: марка, затем номер как число."""
-    marka, _, num = key.rpartition("-")
-    try:
-        num_value = float(num)
-    except ValueError:
-        num_value = 0.0
-    return (marka, num_value, key)
+    text = _num_text(value)
+    return text or UNKNOWN_GROUP
 
 
 # ---------------------------------------------------------------------------
 #  Работа с DataFrame
 # ---------------------------------------------------------------------------
-def _complex_col(df: pd.DataFrame) -> str:
-    """Колонка шифра комплекта: `complex` или «Комплект» (как в _filters)."""
-    for name in ("complex", "Комплект"):
-        if name in df.columns:
-            return name
-    return ""
+def _numbers(df: pd.DataFrame, nums: dict | None = None,
+             num_col: str = GROUP_NUM_COL,
+             id_col: str = "id") -> pd.Series:
+    """Числовой ряд номеров групп для переданного среза (float, NaN — нет группы).
 
-
-def add_group_key(df: pd.DataFrame, nums: dict | None = None,
-                  num_col: str = GROUP_NUM_COL,
-                  id_col: str = "id") -> pd.DataFrame:
-    """Возвращает копию среза с колонкой `_group_key`.
-
-    Откуда номер группы:
-      1) колонка `vitro_group_num` в самом срезе (Запросы Поиска);
-      2) словарь `nums` {id замечания: номер} — когда срез пришёл из
-         общего загрузчика `_load_all_categorized` без этих полей;
-      3) иначе — группы нет (пустая строка, до синхронизации).
+    Откуда номер:
+      1) готовая колонка `№ группы` (срез уже прошёл через add_group_num);
+      2) колонка `vitro_group_num` в самом срезе (результаты Поиска);
+      3) словарь `nums` {id замечания: номер} — когда срез пришёл из общего
+         загрузчика `_load_all_categorized` без этих полей;
+      4) иначе — группы нет (NaN, до синхронизации).
     """
     if df is None or df.empty:
+        return pd.Series([], dtype="float64")
+
+    if GROUP_TABLE_COL in df.columns:
+        raw = df[GROUP_TABLE_COL]
+    elif num_col in df.columns:
+        raw = df[num_col]
+    elif nums is not None and id_col in df.columns:
+        raw = df[id_col].map(nums)
+    else:
+        raw = pd.Series([None] * len(df), index=df.index)
+
+    return pd.to_numeric(raw, errors="coerce").astype("float64")
+
+
+def add_group_num(df: pd.DataFrame, nums: dict | None = None,
+                  num_col: str = GROUP_NUM_COL,
+                  id_col: str = "id") -> pd.DataFrame:
+    """Возвращает копию среза с числовой колонкой `№ группы` (float + NaN)."""
+    if df is None:
         return df
     out = df.copy()
-    complex_col = _complex_col(out)
-
-    if num_col in out.columns:
-        numbers = out[num_col]
-    elif nums is not None and id_col in out.columns:
-        numbers = out[id_col].map(nums)
-    else:
-        numbers = pd.Series([None] * len(out), index=out.index)
-
-    if not complex_col:
-        out[GROUP_KEY_COL] = ""
-        return out
-
-    out[GROUP_KEY_COL] = [
-        group_key_from_row(complex_code, num)
-        for complex_code, num in zip(out[complex_col], numbers)
-    ]
+    out[GROUP_TABLE_COL] = _numbers(out, nums=nums, num_col=num_col,
+                                    id_col=id_col)
     return out
 
 
 def group_options(df: pd.DataFrame, nums: dict | None = None,
                   num_col: str = GROUP_NUM_COL,
-                  id_col: str = "id") -> list[str]:
-    """Список ключей для мультиселекта по переданному срезу (сортирован).
+                  id_col: str = "id") -> list:
+    """Варианты мультиселекта: реальные номера групп среза + «Без группы».
 
-    «— Без группы —» попадает в конец списка, только если в срезе
-    действительно есть замечания без группы.
+    Номера — числа (1.0, 1.5, …), подпись даёт `group_label`.
+    «— Без группы —» попадает в конец, только если в срезе действительно
+    есть замечания без группы.
     """
-    keys = _keys(df, nums, num_col, id_col)
-    shown = sorted({k for k in keys if k}, key=_sort_key)
-    if any(k == "" for k in keys):
-        shown.append(UNKNOWN_GROUP)
-    return shown
+    numbers = _numbers(df, nums=nums, num_col=num_col, id_col=id_col)
+    known = sorted({float(v) for v in numbers.dropna().tolist()})
+    if bool(numbers.isna().any()):
+        known.append(UNKNOWN_GROUP)
+    return known
 
 
-def _keys(df: pd.DataFrame, nums: dict | None, num_col: str,
-          id_col: str) -> list[str]:
-    if df is None or df.empty:
-        return []
-    if GROUP_KEY_COL in df.columns:
-        return [str(v) for v in df[GROUP_KEY_COL].fillna("")]
-    keyed = add_group_key(df, nums=nums, num_col=num_col, id_col=id_col)
-    if keyed is None or GROUP_KEY_COL not in keyed.columns:
-        return []
-    return [str(v) for v in keyed[GROUP_KEY_COL].fillna("")]
+def filter_by_group(df: pd.DataFrame, selected=(),
+                    nums: dict | None = None,
+                    num_col: str = GROUP_NUM_COL,
+                    id_col: str = "id") -> pd.DataFrame:
+    """Оставляет ВСЕ строки выбранных номеров групп.
 
-
-def filter_by_group_keys(df: pd.DataFrame, keys=(), nums: dict | None = None,
-                         num_col: str = GROUP_NUM_COL,
-                         id_col: str = "id") -> pd.DataFrame:
-    """Оставляет строки, чей ключ группы входит в выбранные `keys`.
-
-    Пустой выбор → срез без изменений. Значение `UNKNOWN_GROUP`
-    в `keys` добавляет замечания без группы.
+    Пустой выбор → срез без изменений. `UNKNOWN_GROUP` в выборе добавляет
+    замечания без группы. Одинаковый номер в разных комплектах — одна
+    группа (решение владельца), поэтому по комплекту ничего не разделяем.
     """
-    if df is None or df.empty or not keys:
-        return df
-    wanted = {str(k) for k in keys}
-    keyed = add_group_key(df, nums=nums, num_col=num_col, id_col=id_col)
-    if keyed is None or GROUP_KEY_COL not in keyed.columns:
+    if df is None or df.empty or not selected:
         return df
 
-    mask = keyed[GROUP_KEY_COL].isin(wanted - {UNKNOWN_GROUP})
-    if UNKNOWN_GROUP in wanted:
-        mask = mask | (keyed[GROUP_KEY_COL] == "")
+    wanted_nums = {n for n in (group_number(v) for v in selected)
+                   if n is not None}
+    want_unknown = any(isinstance(v, str) and v.strip() == UNKNOWN_GROUP
+                       for v in selected)
+    if not wanted_nums and not want_unknown:
+        return df
+
+    numbers = _numbers(df, nums=nums, num_col=num_col, id_col=id_col)
+    mask = numbers.isin(wanted_nums)
+    if want_unknown:
+        mask = mask | numbers.isna()
     return df[mask]
+
+
+def sort_by_group(df: pd.DataFrame, col: str = GROUP_TABLE_COL) -> pd.DataFrame:
+    """Стабильная сортировка по номеру группы: пустые — в конец."""
+    if df is None or df.empty or col not in df.columns:
+        return df
+    return df.sort_values(col, kind="stable", na_position="last")
+
+
+def highlight_groups(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
+                     palette: tuple = GROUP_PALETTE):
+    """Подсветка строк, чей № группы встречается в срезе больше одного раза.
+
+    Возвращает `pandas.Styler`, если подсвечивать есть что, иначе —
+    исходный DataFrame как есть (пустой срез и срез без групп не падают
+    и не тянет за собой Styler вообще).
+
+    Только фон, никакого форматирования значений: форматирование остаётся
+    за `column_config` (он имеет приоритет над Styler — так требует
+    документация Streamlit 1.64), поэтому `LinkColumn` «Витро» и
+    `NumberColumn` «№ группы» продолжают работать.
+    """
+    if df is None or df.empty or col not in df.columns:
+        return df
+
+    numbers = pd.to_numeric(df[col], errors="coerce")
+    counts = numbers.dropna().value_counts()
+    repeated = sorted(float(v) for v in counts[counts > 1].index)
+    if not repeated:
+        return df
+
+    colours = {
+        num: palette[i % len(palette)]
+        for i, num in enumerate(repeated)
+    }
+
+    def _row_style(row) -> list[str]:
+        num = group_number(row[col])
+        css = colours.get(num, "") if num is not None else ""
+        return [f"background-color: {css}" if css else ""] * len(row)
+
+    return df.style.apply(_row_style, axis=1)
