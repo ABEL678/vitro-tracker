@@ -954,12 +954,15 @@ def _render_overview_table(overview_filtered: pd.DataFrame,
         overview_period)
 
     # Сводный план: это РЕДАКТОР срока («Срок готовности» — единственная
-    # редактируемая колонка). Зебру НЕ накладываем: Streamlit 1.64 применяет
-    # стили pandas.Styler в st.data_editor только к НЕредактируемым колонкам
-    # (см. докстринг st.data_editor), поэтому полоски были бы разорваны на
-    # колонке срока — оставляем ровную таблицу, как есть.
+    # редактируемая колонка). Данные получает общая функция зебры
+    # (`groups.zebra_editor` → `zebra_only`, цвета только в groups.py).
+    # Streamlit 1.64 применяет стили pandas.Styler в st.data_editor только
+    # к НЕредактируемым колонкам (см. докстринг st.data_editor), поэтому
+    # на колонке срока полоски обрываются — это осознанное ограничение.
+    # Откат — одна строка: `ZEBRA_IN_EDITORS = False` в vitro/groups.py.
+    # Колонки и возврат правок те же: edited — обычный DataFrame.
     edited = st.data_editor(
-        display_before,
+        groups.zebra_editor(display_before),
         width='stretch',
         hide_index=True,
         num_rows="fixed",

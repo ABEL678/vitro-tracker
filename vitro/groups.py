@@ -61,6 +61,22 @@ GROUP_TABLE_COL = "№ группы"
 ZEBRA_BG = "#F6F8FA"   # чётные строки: очень светлый серо-голубой
 GROUP_BG = "#E4EEF9"   # строки повторяющихся групп: спокойный голубой
 
+# Зебра в РЕДАКТОРАХ (`st.data_editor`: Сводный план, «Ждут заказчика»,
+# разметка категорий). Один выключатель на все три таблицы: `False` —
+# редакторы снова получают «голый» DataFrame без полосок (откат в одну
+# строку, без правки вкладок).
+#
+# Ограничение Streamlit 1.64 (осознанно принято владельцем): стили
+# pandas.Styler в st.data_editor применяются ТОЛЬКО к НЕредактируемым
+# колонкам (`.venv/Lib/site-packages/streamlit/elements/widgets/
+# data_editor.py`, докстринг st.data_editor: «Styles from pandas.Styler
+# will only be applied to non-editable columns»). Поэтому на единственной
+# редактируемой колонке полоски обрываются — «шов»: колонка остаётся
+# с ровным фоном. Данные, column_config, disabled и возврат правок от
+# этого не меняются (проверено AppTest — см.
+# `scripts/check_zebra_editors.py`).
+ZEBRA_IN_EDITORS = True
+
 _UI_FILTERS = None   # ленивая ссылка на vitro.ui._filters
 
 
@@ -333,10 +349,11 @@ def zebra_style(df: pd.DataFrame, col: str | None = GROUP_TABLE_COL,
     `NumberColumn` «№ группы» и `DatetimeColumn` «Создано» продолжают
     работать.
 
-    `st.data_editor` здесь не обслуживается: Streamlit 1.64 применяет
+    `st.data_editor` напрямую не обслуживается: Streamlit 1.64 применяет
     стили Styler только к НЕредактируемым колонкам, поэтому в редакторах
-    полоски были бы разорваны на редактируемой колонке — их оставляем
-    без зебры (это не забывчивость, а осознанное ограничение).
+    полоски обрываются на редактируемой колонке — для них есть отдельная
+    обёртка `zebra_editor` (флаг `ZEBRA_IN_EDITORS`), которая зовёт эту же
+    функцию и не дублирует цвета.
     """
     if df is None or df.empty:
         return df
@@ -387,6 +404,32 @@ def zebra_only(df: pd.DataFrame, **kwargs):
     """
     kwargs.setdefault("group_highlight", False)
     return zebra_style(df, **kwargs)
+
+
+def zebra_editor(df: pd.DataFrame, **kwargs):
+    """Зебра для РЕДАКТОРОВ (`st.data_editor`) — через ту же `zebra_only`.
+
+    Три редактора приложения (Сводный план готовности в «Плане выдачи»,
+    «Ждут заказчика — Список» в «Авторах», разметка категорий) передают
+    эту функцию вместо «голого» DataFrame. Цвета берутся только здесь,
+    из `ZEBRA_BG`/`GROUP_BG`, — во вкладках своих оттенков нет.
+
+    Ограничение Streamlit (принято владельцем): стили Styler в
+    `st.data_editor` видны только на НЕредактируемых колонках, поэтому
+    на редактируемой колонке полоски обрываются — остаётся ровный фон
+    («шов»). Возврат правок от этого не страдает: `st.data_editor`
+    возвращает обычный DataFrame с изменёнными значениями в любом случае.
+
+    Выключатель — `ZEBRA_IN_EDITORS` (одна строка): `False` → редакторы
+    получают исходный DataFrame и вкладки выглядят ровно, как раньше.
+
+    Срез возвращается как есть (без Styler), если он пуст, больше лимита
+    ячеек pandas или у него неуникальный индекс — тогда таблица просто
+    без полосок, но не падает.
+    """
+    if df is None or not ZEBRA_IN_EDITORS:
+        return df
+    return zebra_only(df, **kwargs)
 
 
 def highlight_groups(df: pd.DataFrame, col: str = GROUP_TABLE_COL):

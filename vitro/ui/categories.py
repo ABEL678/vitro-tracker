@@ -567,12 +567,14 @@ def _render_editor():
     ]
     view = view[[c for c in desired_order if c in view.columns]]
 
-    # Редактор категорий: зебру НЕ накладываем. Streamlit 1.64 применяет
-    # стили pandas.Styler в st.data_editor только к НЕредактируемым колонкам
-    # (см. докстринг st.data_editor), поэтому полоски были бы разорваны на
-    # колонке «Категория» — вкладка остаётся без зебры осознанно.
+    # Редактор категорий: данные — через общую функцию зебры
+    # (`groups.zebra_editor` → `zebra_only`, цвета только в groups.py).
+    # Streamlit 1.64 применяет стили pandas.Styler в st.data_editor только
+    # к НЕредактируемым колонкам (см. докстринг st.data_editor), поэтому
+    # на колонке «Категория» полоски обрываются — осознанное ограничение.
+    # Откат — одна строка: `ZEBRA_IN_EDITORS = False` в vitro/groups.py.
     edited = st.data_editor(
-        view,
+        groups.zebra_editor(view),
         column_config={
             "id":               st.column_config.NumberColumn(
                                     "ID", disabled=True, width=80),
