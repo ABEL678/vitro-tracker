@@ -25,3 +25,8 @@ APP_VERSION = "1.12 от 30.11.2026"
 # строки, и имена файлов формируются по-прежнему, без префикса.
 PROJECT_CODE = os.getenv("PROJECT_CODE", "")
 PROJECT_NAME = os.getenv("PROJECT_NAME", "")
+
+# Короткое название объекта — для имён файлов выгрузок (Windows/мессенджеры
+# не любят длинные имена). Если не задано, `export_filename` берёт первые
+# 40 символов PROJECT_NAME по границе слова. Пустая строка — не ошибка.
+PROJECT_NAME_SHORT = os.getenv("PROJECT_NAME_SHORT", "")

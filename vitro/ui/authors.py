@@ -12,6 +12,7 @@
 """
 
 import io
+import traceback
 from datetime import datetime
 
 import openpyxl
@@ -736,33 +737,71 @@ def _render_drilldown(df: pd.DataFrame, df_ours: pd.DataFrame):
     # перерисовывается на каждое действие с фильтрами. Готовый файл держим в
     # session_state вместе с отпечатком среза, чтобы повторная перерисовка
     # не собирала его заново.
+    #
+    # Ошибка сборки НЕ должна выглядеть как «ничего не произошло»: при
+    # `showErrorDetails = false` Streamlit молчит, и кнопка просто исчезает.
+    # Поэтому причину показываем текстом, а подробности — в expander.
     export_sig = (
         sel, len(chart_df),
         int(chart_df["id"].sum()) if "id" in chart_df.columns else 0,
     )
+    _XLSX_KEY = "authors_comments_xlsx"
+    _ERR_KEY = "authors_comments_xlsx_error"
+
     if st.button(
         "📥 Подготовить выгрузку в Excel",
         key="authors_comments_prepare",
         help="В файл попадают все замечания по текущим фильтрам, "
              "а не только показанные строки.",
     ):
-        with st.spinner("Формируем файл…"):
-            st.session_state["authors_comments_xlsx"] = (
-                export_sig,
-                _export_rows_to_excel(_build_comments_view(chart_df)),
+        try:
+            with st.spinner("Формируем файл…"):
+                st.session_state[_XLSX_KEY] = (
+                    export_sig,
+                    _export_rows_to_excel(_build_comments_view(chart_df)),
+                )
+            st.session_state.pop(_ERR_KEY, None)
+        except Exception as exc:  # noqa: BLE001 — причину показываем владельцу
+            st.session_state.pop(_XLSX_KEY, None)
+            st.session_state[_ERR_KEY] = (
+                f"{type(exc).__name__}: {exc}",
+                traceback.format_exc(),
             )
 
-    prepared = st.session_state.get("authors_comments_xlsx")
-    if prepared and prepared[0] == export_sig:
+    prepared = st.session_state.get(_XLSX_KEY)
+    preparation_error = st.session_state.get(_ERR_KEY)
+
+    if preparation_error:
+        st.error(f"Не удалось собрать Excel: {preparation_error[0]}")
+        with st.expander("Подробности"):
+            st.code(preparation_error[1])
+
+    # Кнопка скачивания показывается ВСЕГДА, если файл собран: раньше показ
+    # был завязан на совпадение отпечатка среза, и при любом пересчёте фильтра
+    # кнопка исчезала — со стороны это выглядело как «выгрузка не работает».
+    # Устаревание отпечатка теперь только подписью, а не условием показа.
+    if prepared:
+        file_name = export_filename("Все замечания")
+        data = prepared[1]
         st.download_button(
             "⬇️ Скачать Excel",
-            data=prepared[1],
-            file_name=export_filename("Все замечания"),
+            data=data,
+            file_name=file_name,
             mime="application/vnd.openxmlformats-officedocument."
                  "spreadsheetml.sheet",
             width='stretch',
             key="authors_comments_export",
         )
+        # Дублируем факт сборки текстом: если браузер молча блокирует
+        # скачивание, владелец всё равно видит, что файл готов.
+        st.caption(
+            f"Файл готов: `{file_name}` · {len(data) / (1024 * 1024):.1f} МБ"
+        )
+        if prepared[0] != export_sig:
+            st.caption(
+                "⚠️ Файл собран для предыдущего среза — нажмите "
+                "«📥 Подготовить выгрузку в Excel», чтобы получить актуальный."
+            )
 
 
 # ---------------------------------------------------------------------------
