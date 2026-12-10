@@ -32,6 +32,21 @@ streamlit run app.py
 .venv\Scripts\python.exe scripts\check.py
 ```
 
+### Резервная копия базы (страховка перед правками)
+```bash
+.venv\Scripts\python.exe scripts\backup_db.py            # копия за сегодня
+.venv\Scripts\python.exe scripts\backup_db.py --quiet    # то же для Планировщика
+.venv\Scripts\python.exe scripts\test_backup_rotation.py # проверка самого скрипта
+.venv\Scripts\python.exe scripts\baseline_snapshot.py    # эталон цифр «до правок»
+```
+
+- **Куда кладёт копии:** `data/backups/vitro_YYYY-MM-DD_HHMM.db` (каталог создаётся). Снимок — штатным механизмом SQLite (`VACUUM INTO`), **не** копирование файла: рядом с `data/vitro.db` лежат `-wal`/`-shm`, и копия файла уехала бы без свежих записей.
+- **Срок хранения:** 30 дней (`--retention-days`). Ротация удаляет только файлы шаблона `vitro_*.db` старше срока внутри `data/backups/`; посторонние файлы не трогаются. Одна копия в день: повторный запуск не перезаписывает первую и выходит с кодом **2** (0 — успех, 1 — ошибка).
+- **Самопроверка:** после копии скрипт открывает её read-only и сверяет `count(*)` по `comments`/`documents` с боевой БД (боевая — только `file:...?mode=ro`); при расхождении код 1, битая копия удаляется.
+- **Журнал:** строка в `data/backups/backup.log` + запись в таблицу `log` (событие `backup`) через `log_event`.
+- **Расписание — Планировщик задач Windows** (в скрипте его нет): ежедневно, например 06:30 после синхронизации. Программа — `<проект>\.venv\Scripts\python.exe`, аргументы — `scripts\backup_db.py --quiet`, «Рабочая папка» — корень проекта.
+- **Эталон цифр:** `scripts\baseline_snapshot.py` пишет `data/baseline/2026-12-10/snapshot.json` (БД открывается только на чтение); повторный запуск создаёт `snapshot_after_<дата_время>.json`, перезапись — по `--force`.
+
 ### Работа с git
 ```bash
 git status
