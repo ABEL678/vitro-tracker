@@ -474,7 +474,10 @@ def fetch_atp_comments(
         VITRO_OKHTA_URL, LIST_COMMENTS,
         ["Id", "VitroBaseLibraryItemId", "VitroBaseCommentNote",
          "VitroBaseCommentStatus", "VitroBaseCommentAuthor", "Created",
-         "VitroBaseCommentFixDate"],
+         "VitroBaseCommentFixDate",
+         # «№ группы замечаний» и её GUID (П1): номер — Edm.Double,
+         # может быть null; GUID группы тоже может отсутствовать.
+         "VitroBaseLibraryItemGroupNum", "VitroBaseLibraryItemGroupId"],
         max_items=max_items,
     )
     if doc_ids is not None:
@@ -496,6 +499,9 @@ def fetch_comments_enriched(doc_ids: set[int]) -> list[dict]:
             "status": statuses.get(c.get("VitroBaseCommentStatus"), ""),
             "author": authors.get(c.get("VitroBaseCommentAuthor"), ""),
             "created": c.get("Created"),
+            # № группы замечаний (П1): номер и GUID группы «как есть».
+            "group_num": c.get("VitroBaseLibraryItemGroupNum"),
+            "group_id": c.get("VitroBaseLibraryItemGroupId"),
         })
     return out
 

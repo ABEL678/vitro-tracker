@@ -98,6 +98,8 @@ def init_db() -> None:
             category_user          TEXT,
             category_version       INTEGER DEFAULT 0,
             category_updated_at    TEXT,
+            vitro_group_num        REAL,
+            vitro_group_id         TEXT,
             FOREIGN KEY (doc_id) REFERENCES documents(id)
         );
         CREATE INDEX IF NOT EXISTS idx_comments_doc      ON comments(doc_id);
@@ -243,6 +245,9 @@ def init_db() -> None:
         for col, ddl in [
             ("category_version",    "INTEGER DEFAULT 0"),
             ("category_updated_at", "TEXT"),
+            # П1: «№ группы замечаний» из Витрокад (номер + GUID группы).
+            ("vitro_group_num",     "REAL"),
+            ("vitro_group_id",      "TEXT"),
         ]:
             if col not in cols:
                 conn.execute(f"ALTER TABLE comments ADD COLUMN {col} {ddl}")
@@ -525,6 +530,10 @@ def save_all(docs: list[dict], comments: list[dict], doc_ids: set) -> tuple:
                 _pick(c, "author", "VitroBaseCommentAuthor", default=""),
                 _pick(c, "created", "Created", default=""),
                 _pick(c, "fix_date", "VitroBaseCommentFixDate", default=None),
+                _pick(c, "vitro_group_num", "group_num",
+                      "VitroBaseLibraryItemGroupNum", default=None),
+                _pick(c, "vitro_group_id", "group_id",
+                      "VitroBaseLibraryItemGroupId", default=None),
                 cat, cat_date, cat_user, cat_ver, cat_upd,
             ))
 
@@ -532,9 +541,10 @@ def save_all(docs: list[dict], comments: list[dict], doc_ids: set) -> tuple:
             conn.executemany("""
                 INSERT INTO comments
                     (id, doc_id, comment, status, author, created, fix_date,
+                     vitro_group_num, vitro_group_id,
                      category, category_date, category_user,
                      category_version, category_updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, rows)
 
     return (len(docs), len(rows))
