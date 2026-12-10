@@ -27,7 +27,12 @@ from vitro.sqlite_db import (
     update_category_force,
 )
 from vitro._cache import versioned_cache
-from vitro.time_utils import fmt_msk
+from vitro.time_utils import (
+    MSK_TZ_NAME,
+    TABLE_DISPLAY_FMT,
+    db_to_msk,
+    fmt_msk,
+)
 from vitro.ui._auth import ensure_user
 from vitro.ui._filters import (
     _filter_by_marka,
@@ -567,6 +572,16 @@ def _render_editor():
     ]
     view = view[[c for c in desired_order if c in view.columns]]
 
+    # «Когда» (`category_date`) — настоящий datetime в МСК, а не ISO-текст.
+    # Эту дату пишет `time_utils.msk_now_str()`, то есть она УЖЕ московская:
+    # переводим «МСК-путём» (already_msk=True), иначе время уехало бы на +3.
+    # «Создано» (`created`) приходит из `load_remarks_for_editor` уже строкой
+    # «ДД.ММ.ГГГГ» (SQL `strftime`), время в ней не сохраняется — трогать
+    # нечего, поэтому колонка остаётся текстовой.
+    if "category_date" in view.columns:
+        view["category_date"] = db_to_msk(view["category_date"],
+                                         already_msk=True)
+
     # Редактор категорий: данные — через общую функцию зебры
     # (`groups.zebra_editor` → `zebra_only`, цвета только в groups.py).
     # Streamlit 1.64 применяет стили pandas.Styler в st.data_editor только
@@ -606,8 +621,12 @@ def _render_editor():
                                     help="Выберите категорию"),
             "category_user":    st.column_config.TextColumn(
                                     "Кто", disabled=True, width=110),
-            "category_date":    st.column_config.TextColumn(
-                                    "Когда", disabled=True, width=110),
+            "category_date":    st.column_config.DatetimeColumn(
+                                    "Когда", disabled=True, width=150,
+                                    format=TABLE_DISPLAY_FMT,
+                                    timezone=MSK_TZ_NAME,
+                                    help="Дата и время разметки категории "
+                                         "(МСК)"),
             "category_version": None,
         },
         disabled=["id", "discipline", "section", "complex", "sheet",

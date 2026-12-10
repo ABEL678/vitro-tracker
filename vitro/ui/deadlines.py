@@ -23,6 +23,7 @@ from vitro import exclusions, groups
 from vitro.sqlite_db import get_conn
 from vitro.workdays import add_workdays, parse_date, workdays_between
 from vitro.text_utils import clean_leaf_key
+from vitro.time_utils import MSK_TZ_NAME, TABLE_DISPLAY_FMT, db_to_msk
 from vitro.ui._urls import build_vitro_comment_url
 from vitro.ui._filters import (
     _filter_by_marka,
@@ -166,6 +167,57 @@ def _collapse_repeats(df: pd.DataFrame,
                 out.at[idx, c] = ""
         key_prev = key
     return out
+
+
+# ---------------------------------------------------------------------------
+#  Список замечаний: порядок колонок — как в «Авторах / Все замечания»
+# ---------------------------------------------------------------------------
+# Порядок из ТЗ владельца (П8): «№ группы» встаёт сразу после «ID», если
+# номера групп есть в срезе (её добавляет `_order_comment_columns`).
+_LIST_COLUMNS = [
+    "Дисциплина", "Комплект", "Лист", "Статус листа", "ID",
+    "Замечание", "Витро", "Автор", "Статус замечания", "Создано",
+    "Просрочено (р.д.)",
+]
+
+
+def _order_comment_columns(view: pd.DataFrame) -> pd.DataFrame:
+    """Ставит колонки в порядок ТЗ; неожиданные колонки — в конец.
+
+    Механизм тот же, что в `authors.py::_order_comment_columns`:
+    «№ группы» — отдельный идентификатор (не часть «ID») и появляется
+    только тогда, когда он есть в срезе; иначе порядок остаётся опорным
+    (`_LIST_COLUMNS`), ничего не выдумываем.
+    """
+    head = [c for c in _LIST_COLUMNS if c in view.columns]
+    if groups.GROUP_TABLE_COL in view.columns and "ID" in head:
+        head.insert(head.index("ID") + 1, groups.GROUP_TABLE_COL)
+    elif groups.GROUP_TABLE_COL in view.columns:
+        head.insert(0, groups.GROUP_TABLE_COL)
+    tail = [c for c in view.columns if c not in head]
+    return view[head + tail]
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def _load_group_nums() -> dict:
+    """№ группы замечаний по ID замечания (`comments.vitro_group_num`).
+
+    Общий загрузчик `_load_all_categorized` этих полей не отдаёт (единый
+    источник истины не трогаем — так же, как в `authors.py::_load_group_nums`),
+    поэтому номера групп берутся отдельным дешёвым запросом и навешиваются
+    на срез по ID. Пока синхронизация не принесла группы, словарь пуст —
+    тогда колонки «№ группы» в таблице просто нет (пустой столбец не нужен),
+    а вкладка работает как раньше.
+    """
+    try:
+        with get_conn() as conn:
+            rows = conn.execute(
+                "SELECT id, vitro_group_num FROM comments "
+                "WHERE vitro_group_num IS NOT NULL"
+            ).fetchall()
+    except Exception:  # noqa: BLE001 — БД без миграции не роняет вкладку
+        return {}
+    return {r["id"]: r["vitro_group_num"] for r in rows}
 
 
 # ---------------------------------------------------------------------------
@@ -500,6 +552,66 @@ def _apply_filters(df: pd.DataFrame,
     return out
 
 
+def _build_list_table(filtered: pd.DataFrame,
+                      group_nums: dict | None = None) -> pd.DataFrame:
+    """Таблица «Список замечаний» из уже отсортированного и свёрнутого среза.
+
+    Что делает (только представление, расчёты не трогает):
+      * даты — настоящий datetime в МСК (`created` в БД в UTC);
+      * «Дисциплина» и «Статус листа» (`_sheet_group`) — как в «Авторах»;
+      * «№ группы» — числовая колонка сразу после «ID», если номера есть
+        (механизм `_order_comment_columns`, как в authors.py);
+      * порядок колонок — `_LIST_COLUMNS` из ТЗ владельца.
+
+    `group_nums` — номера групп по ID; по умолчанию берутся из БД
+    (`_load_group_nums`), в проверках передаётся синтетический словарь.
+    """
+    table = filtered[[
+        "discipline", "complex", "sheet", "_sheet_group",
+        "id", "comment", "author", "status", "created",
+        "days_overdue_work", "vitro_guid", "vitro_version",
+    ]].copy()
+
+    # «Создано» — настоящий datetime в МСК (как в «Авторах / Все замечания»):
+    # в БД `comments.created` лежит в UTC ('2026-10-15T14:43:15Z'), поэтому
+    # идём UTC-путём, а не «МСК-путём» (как для `category_date`).
+    table["created"] = db_to_msk(table["created"])
+
+    table["_vitro_url"] = table.apply(
+        lambda r: build_vitro_comment_url(
+            r["vitro_guid"], r["vitro_version"], r["id"]
+        ),
+        axis=1,
+    )
+    table = table.drop(columns=["vitro_guid", "vitro_version"])
+
+    # «№ группы» — числовая колонка (float + NaN), встанет сразу после «ID».
+    # Если номеров групп в данных нет вовсе (до синхронизации групп), колонку
+    # не показываем: пустой столбец — лишний шум, а порядок колонок остаётся
+    # опорным (тот же механизм, что в authors.py::_order_comment_columns).
+    if group_nums is None:
+        group_nums = _load_group_nums()
+    table = groups.add_group_num(table, nums=group_nums)
+    if not bool(table[groups.GROUP_TABLE_COL].notna().any()):
+        table = table.drop(columns=[groups.GROUP_TABLE_COL])
+
+    table = table.rename(columns={
+        "discipline": "Дисциплина",
+        "id": "ID",
+        "complex": "Комплект",
+        "sheet": "Лист",
+        "_sheet_group": "Статус листа",
+        "comment": "Замечание",
+        "author": "Автор",
+        "status": "Статус замечания",
+        "created": "Создано",
+        "days_overdue_work": "Просрочено (р.д.)",
+        "_vitro_url": "Витро",
+    })
+
+    return _order_comment_columns(table)
+
+
 # ---------------------------------------------------------------------------
 #  Точка входа
 # ---------------------------------------------------------------------------
@@ -646,36 +758,16 @@ def render():
         ascending=[True, True, False],
     )
 
-    # Свёртка повторяющихся значений (Комплект + Лист)
+    # Свёртка повторяющихся значений (Дисциплина + Комплект + Лист +
+    # Статус листа). Порядок сортировки не меняется (complex → sheet →
+    # просрочка ↓), а Дисциплина/Статус листа постоянны внутри одного
+    # комплекта/листа — поэтому блок читается как в «Авторах», а лишних
+    # повторов в ключе нет.
     filtered_display = _collapse_repeats(
-        filtered, ["complex", "sheet"]
+        filtered, ["discipline", "complex", "sheet", "_sheet_group"]
     )
 
-    table = filtered_display[[
-        "id", "complex", "sheet", "comment", "author",
-        "status", "created", "days_overdue_work",
-        "vitro_guid", "vitro_version",
-    ]].copy()
-
-    table["_vitro_url"] = table.apply(
-        lambda r: build_vitro_comment_url(
-            r["vitro_guid"], r["vitro_version"], r["id"]
-        ),
-        axis=1,
-    )
-    table = table.drop(columns=["vitro_guid", "vitro_version"])
-
-    table = table.rename(columns={
-        "id": "ID",
-        "complex": "Комплект",
-        "sheet": "Лист",
-        "comment": "Замечание",
-        "author": "Автор",
-        "status": "Статус замечания",
-        "created": "Создано",
-        "days_overdue_work": "Просрочено (р.д.)",
-        "_vitro_url": "Витро",
-    })
+    table = _build_list_table(filtered_display)
 
     st.caption(
         f"Показано: **{len(filtered):,}** из **{n_total:,}**."
@@ -686,13 +778,28 @@ def render():
         groups.zebra_only(table.head(500)),
         width='stretch', hide_index=True, height=600,
         column_config={
-            "ID": st.column_config.NumberColumn(width=80),
+            "Дисциплина": st.column_config.TextColumn(width=100),
             "Комплект": st.column_config.TextColumn(width=240),
             "Лист": st.column_config.TextColumn(width=180),
+            "Статус листа": st.column_config.TextColumn(width=120),
+            "ID": st.column_config.NumberColumn("ID", width=80),
+            "№ группы": st.column_config.NumberColumn(
+                "№ группы",
+                format="%g",
+                width=90,
+                help="Номер группы замечаний из Витрокад. "
+                     "Пусто — замечание без группы.",
+            ),
             "Замечание": st.column_config.TextColumn(width=480),
             "Автор": st.column_config.TextColumn(width=170),
             "Статус замечания": st.column_config.TextColumn(width=140),
-            "Создано": st.column_config.TextColumn(width=120),
+            "Создано": st.column_config.DatetimeColumn(
+                "Создано",
+                format=TABLE_DISPLAY_FMT,
+                timezone=MSK_TZ_NAME,
+                width=150,
+                help="Дата и время постановки замечания (МСК)",
+            ),
             "Просрочено (р.д.)": st.column_config.NumberColumn(
                 width=120, format="%d"),
             "Витро": st.column_config.LinkColumn(

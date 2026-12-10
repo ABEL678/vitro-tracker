@@ -19,6 +19,7 @@ from vitro import exclusions, groups
 from vitro.ui._utils import export_filename
 from vitro.sqlite_db import get_conn
 from vitro._cache import versioned_cache
+from vitro.time_utils import db_to_msk_text
 from vitro.ui._filters import (
     _filter_by_blocks,
     _filter_by_marka,
@@ -98,7 +99,7 @@ def _search_comments(query: str,
             c.comment AS "Замечание",
             c.status AS "Статус",
             c.author AS "Автор",
-            strftime('%d.%m.%Y %H:%M:%S', c.created) AS "Создано",
+            c.created AS "Создано",
             c.category AS "Категория",
             c.vitro_group_num AS vitro_group_num,
             d.vitro_guid AS vitro_guid,
@@ -313,6 +314,13 @@ def render():
     if df.empty:
         st.warning(f"Ничего не найдено по запросу «{query}» с текущими фильтрами.")
         return
+
+    # «Создано» — дата из БД: в UTC, поэтому переводим в МСК и в формат
+    # «ДД.ММ.ГГГГ ЧЧ:ММ», как в «Авторах / Все замечания». Колонка остаётся
+    # текстом: этот же срез уходит в Excel-выгрузку.
+    df = df.copy()
+    if "Создано" in df.columns:
+        df["Создано"] = db_to_msk_text(df["Создано"])
 
     # «№ группы» (требование владельца): отдельный идентификатор рядом с ID.
     # Номер группы реальный, из Витрокад (1, 2, 1.5…); одинаковый номер

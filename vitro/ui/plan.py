@@ -154,6 +154,7 @@ from vitro.sqlite_db import (
 )
 from vitro.sheets import dedup_document_rows, looks_like_rd_code
 from vitro._cache import versioned_cache
+from vitro.time_utils import MSK_TZ_NAME, TABLE_DISPLAY_FMT, db_to_msk
 from vitro.ui._auth import ensure_user
 from vitro.ui._utils import export_filename
 from vitro.ui._filters import (
@@ -2350,12 +2351,28 @@ def _render_import_log() -> None:
         if df_log.empty:
             st.caption("Записей ещё нет — загрузите ведомости.")
             return
+
+        # «Дата (МСК)» — настоящий datetime, а не ISO-текст `2026-11-19T18:40:00`
+        # (как в «Авторах»). `log.timestamp` пишет `time_utils.msk_now_str()`,
+        # то есть время УЖЕ московское — идём «МСК-путём» и не сдвигаем на +3.
+        # Контракт `_build_import_log_rows` не меняем: там дата остаётся
+        # строкой (её проверяет `scripts/test_patch22_5.py`).
+        df_log = df_log.copy()
+        df_log["Дата (МСК)"] = db_to_msk(df_log["Дата (МСК)"],
+                                        already_msk=True)
+
         st.dataframe(
             groups.zebra_only(df_log),
             width='stretch', hide_index=True,
             height=min(max(len(df_log) * 36 + 40, 200), 420),
             column_config={
-                "Дата (МСК)": st.column_config.TextColumn(width=150),
+                "Дата (МСК)": st.column_config.DatetimeColumn(
+                    "Дата (МСК)",
+                    format=TABLE_DISPLAY_FMT,
+                    timezone=MSK_TZ_NAME,
+                    width=150,
+                    help="Дата и время события по московскому времени",
+                ),
                 "Событие": st.column_config.TextColumn(width=120),
                 "Строк": st.column_config.NumberColumn(width=90),
                 "Статус": st.column_config.TextColumn(width=110),

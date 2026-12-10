@@ -11,8 +11,19 @@
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import pandas as pd
+
 # МСК = UTC+3 круглый год (летнее время отменено в 2014).
 MSK = ZoneInfo("Europe/Moscow")
+
+# Имя зоны для `st.column_config.DatetimeColumn(timezone=...)`.
+MSK_TZ_NAME = "Europe/Moscow"
+
+# Единый формат дат в таблицах приложения (как в «Авторах / Все замечания»):
+#   TABLE_DISPLAY_FMT — для DatetimeColumn(format=...);
+#   TABLE_PY_FMT      — тот же формат через strftime.
+TABLE_DISPLAY_FMT = "DD.MM.YYYY HH:mm"
+TABLE_PY_FMT = "%d.%m.%Y %H:%M"
 
 
 def now_msk() -> datetime:
@@ -57,6 +68,74 @@ def parse_msk(timestamp_str) -> datetime | None:
         ).replace(tzinfo=MSK)
     except (ValueError, TypeError):
         return None
+
+
+# ---------------------------------------------------------------------------
+#  Даты из БД для таблиц (st.column_config.DatetimeColumn)
+# ---------------------------------------------------------------------------
+def _text_series(series) -> pd.Series:
+    """Любой вход (Series / список / скаляр) → строковый ряд (пустое → NA)."""
+    if isinstance(series, pd.Series):
+        return series.astype("string")
+    return pd.Series(series, dtype="string")
+
+
+def utc_db_series_to_msk(series):
+    """UTC-строки из БД (`2026-10-15T14:43:15Z` и без `Z`) → datetime64[МСК].
+
+    Это даты `comments.created` / `comments.fix_date`: в БД они в UTC.
+    Пустое или нераспознанное значение → NaT (таблица не падает).
+    Пересчёт идёт по базе часовых поясов IANA, поэтому переход через
+    полночь не даёт сдвига на сутки.
+    """
+    dt = pd.to_datetime(_text_series(series), utc=True,
+                        format="ISO8601", errors="coerce")
+    return dt.dt.tz_convert(MSK)
+
+
+def msk_db_series_to_msk(series):
+    """Уже-МСК строки из БД (`2026-12-10T12:05:00` / `2026-12-10 12:05:00`)
+    → datetime64[МСК] БЕЗ сдвига.
+
+    Это даты, которые пишет `msk_now_str()`: `comments.category_date`,
+    журнал `log.timestamp`. В строке нет зоны — значит, время уже
+    московское; повторный перевод на +3 уехал бы на 3 часа.
+    Финальный `Z` (если он всё-таки встретится) отсекается: значение
+    остаётся «как записано», сдвига нет.
+    Пустое или нераспознанное значение → NaT.
+    """
+    text = _text_series(series)
+    cleaned = (text.str.strip()
+                   .str.rstrip("Zz")
+                   .str.replace(" ", "T", regex=False))
+    dt = pd.to_datetime(cleaned, format="ISO8601", errors="coerce")
+    try:
+        return dt.dt.tz_localize(MSK)
+    except (TypeError, AttributeError):
+        # В данных попался явный offset — честно пересчитываем в МСК.
+        return dt.dt.tz_convert(MSK)
+
+
+def db_to_msk(series, already_msk: bool = False):
+    """Дата из БД → datetime64[Europe/Moscow] для `DatetimeColumn`.
+
+    already_msk=False (по умолчанию) — колонка в UTC (`created`, `fix_date`);
+    already_msk=True — колонка уже в МСК (`category_date`, `log.timestamp`).
+    """
+    if already_msk:
+        return msk_db_series_to_msk(series)
+    return utc_db_series_to_msk(series)
+
+
+def db_to_msk_text(series, already_msk: bool = False) -> pd.Series:
+    """Дата из БД → строка «ДД.ММ.ГГГГ ЧЧ:ММ» в МСК (пусто → «»).
+
+    Для таблиц, чей срез уходит в Excel/PDF-выгрузку: тип колонки не меняем
+    (остаётся текстом, чтобы не сломать файл), но время и формат — как
+    в «Авторах / Все замечания». ISO-строк с `T`/`Z` на экране не остаётся.
+    """
+    msk = db_to_msk(series, already_msk=already_msk)
+    return msk.dt.strftime(TABLE_PY_FMT).fillna("")
 
 
 def fmt_msk(timestamp_str, with_msk_label: bool = False) -> str:

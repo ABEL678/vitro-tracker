@@ -24,6 +24,12 @@ from vitro import exclusions, groups
 from vitro.sqlite_db import get_conn, update_category_safe
 from vitro._cache import versioned_cache
 from vitro.disciplines import discipline_name
+from vitro.time_utils import (
+    MSK_TZ_NAME,
+    TABLE_DISPLAY_FMT,
+    db_to_msk,
+    utc_db_series_to_msk,
+)
 from vitro.ui._auth import ensure_user
 from vitro.ui._utils import export_filename
 from vitro.ui._filters import (
@@ -481,8 +487,9 @@ _COMMENTS_COLUMNS = [
 ]
 
 # Дата «Создано»: показ в таблице и числовой формат ячейки в Excel (МСК).
-_CREATED_FMT = "DD.MM.YYYY HH:mm"
-_MSK_TZ = "Europe/Moscow"
+# Формат и имя зоны — общие для всех вкладок (vitro/time_utils.py).
+_CREATED_FMT = TABLE_DISPLAY_FMT
+_MSK_TZ = MSK_TZ_NAME
 
 
 def _to_msk(series):
@@ -492,14 +499,17 @@ def _to_msk(series):
     по дате работали штатно. Пустое или нераспознанное значение → NaT:
     таблица и выгрузка не падают.
 
+    Реализация — общая: `vitro.time_utils.utc_db_series_to_msk` (её же
+    зовут «Сроки», «Категории», «Поиск»), чтобы формат дат во всём
+    приложении считался в одном месте.
+
     Почему pandas, а не `time_utils.fmt_msk`: `fmt_msk` считает, что строка
     из БД уже в МСК (`parse_msk` → `replace(tzinfo=MSK)`), — для UTC-строки
     `...Z` он теряет 3 часа, и формат у него «ДД.ММ.ГГГГ, ЧЧ:ММ».
     `tz_convert` пересчитывает по базе часовых поясов IANA: переход через
     полночь не даёт сдвига на сутки.
     """
-    dt = pd.to_datetime(series, utc=True, format="ISO8601", errors="coerce")
-    return dt.dt.tz_convert(_MSK_TZ)
+    return utc_db_series_to_msk(series)
 
 
 def _order_comment_columns(view: pd.DataFrame) -> pd.DataFrame:
@@ -948,6 +958,17 @@ def _render_waiting_review():
     display_cols = [c for c in display_cols if c in df.columns]
     view = df[display_cols].copy()
 
+    # Даты — настоящий datetime в МСК (как в «Все замечания»), а не ISO-текст:
+    #   * `fix_date` («Наш ответ») в БД в UTC → переводим на +3;
+    #   * `category_date` («Когда») пишет `time_utils.msk_now_str()` — это
+    #     УЖЕ московское время, повторный сдвиг уехал бы на 3 часа вперёд,
+    #     поэтому идём «МСК-путём» (`already_msk=True`) — без пересчёта.
+    if "fix_date" in view.columns:
+        view["fix_date"] = db_to_msk(view["fix_date"])
+    if "category_date" in view.columns:
+        view["category_date"] = db_to_msk(view["category_date"],
+                                          already_msk=True)
+
     MAX_ROWS = 500
     view_limited = view.head(MAX_ROWS)
 
@@ -982,8 +1003,10 @@ def _render_waiting_review():
                 "Замечание", disabled=True, width=520),
             "author": st.column_config.TextColumn(
                 "Автор", disabled=True, width=170),
-            "fix_date": st.column_config.TextColumn(
-                "Наш ответ", disabled=True, width=110),
+            "fix_date": st.column_config.DatetimeColumn(
+                "Наш ответ", disabled=True, width=150,
+                format=_CREATED_FMT, timezone=_MSK_TZ,
+                help="Дата и время нашего ответа (МСК)"),
             "days_waiting": st.column_config.NumberColumn(
                 "Ждём (р.д.)", disabled=True, width=100),
             "category": st.column_config.SelectboxColumn(
@@ -991,8 +1014,10 @@ def _render_waiting_review():
                 required=False, width=200),
             "category_user": st.column_config.TextColumn(
                 "Кто", disabled=True, width=110),
-            "category_date": st.column_config.TextColumn(
-                "Когда", disabled=True, width=110),
+            "category_date": st.column_config.DatetimeColumn(
+                "Когда", disabled=True, width=150,
+                format=_CREATED_FMT, timezone=_MSK_TZ,
+                help="Дата и время разметки категории (МСК)"),
             "category_version": None,
         },
         disabled=["id", "customer_bucket", "discipline", "complex", "sheet",
@@ -1328,6 +1353,10 @@ def _build_ca_view(df: pd.DataFrame,
     # Дата «Создано» — настоящий datetime в МСК (как в таблице «Все замечания»)
     if "created" in out.columns:
         out["created"] = _to_msk(out["created"])
+    # «Наш ответ» (`fix_date`) — тоже UTC в БД: без пересчёта в таблице
+    # висела ISO-строка `2025-04-02T09:04:45Z` (и в Excel — текстом).
+    if "fix_date" in out.columns:
+        out["fix_date"] = _to_msk(out["fix_date"])
     return out.rename(columns=_CA_COLUMNS)
 
 
@@ -1560,7 +1589,10 @@ def _render_customer_a_annulled():
             "Создано": st.column_config.DatetimeColumn(
                 "Создано", format=_CREATED_FMT, timezone=_MSK_TZ, width=150,
             ),
-            "Наш ответ": st.column_config.TextColumn(width=120),
+            "Наш ответ": st.column_config.DatetimeColumn(
+                "Наш ответ", format=_CREATED_FMT, timezone=_MSK_TZ,
+                width=150, help="Дата и время нашего ответа (МСК)",
+            ),
         },
     )
 

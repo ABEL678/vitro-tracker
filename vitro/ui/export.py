@@ -48,7 +48,7 @@ from vitro.sheets import (
     normalize_kit_code,
     unique_vitro_sheets,
 )
-from vitro.time_utils import fmt_msk
+from vitro.time_utils import db_to_msk_text, fmt_msk
 from vitro.pdf_builder import build_pdf
 from vitro.ui._filters import render_standard_filters
 # Патч 22.18: сопоставление шифров экспорта — ЕДИНЫЙ хелпер «Плана
@@ -496,7 +496,7 @@ def _load_comments_filtered(query: str,
             c.comment AS "Замечание",
             c.status AS "Статус",
             c.author AS "Автор",
-            strftime('%d.%m.%Y %H:%M', c.created) AS "Создано",
+            c.created AS "Создано",
             c.fix_date AS "Наш ответ",
             c.category AS "Категория"
         FROM comments c
@@ -893,6 +893,15 @@ def _render_comments_export():
     if df.empty:
         st.info("Нет данных по заданным фильтрам.")
         return
+
+    # Даты из БД — в МСК и в формат «ДД.ММ.ГГГГ ЧЧ:ММ», как в «Авторах».
+    # Обе колонки в БД в UTC (`created`, `fix_date`) — идём UTC-путём.
+    # Тип колонок не меняем (остаётся текстом): этот же срез уходит
+    # в Excel/PDF-выгрузку, где текст дат уже устоялся.
+    df = df.copy()
+    for _date_col in ("Создано", "Наш ответ"):
+        if _date_col in df.columns:
+            df[_date_col] = db_to_msk_text(df[_date_col])
 
     st.caption(f"Найдено строк: **{len(df):,}**".replace(",", " "))
 
