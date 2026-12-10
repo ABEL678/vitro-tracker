@@ -155,6 +155,7 @@ from vitro.sqlite_db import (
 from vitro.sheets import dedup_document_rows, looks_like_rd_code
 from vitro._cache import versioned_cache
 from vitro.ui._auth import ensure_user
+from vitro.ui._utils import export_filename
 from vitro.ui._filters import (
     _extract_2nd_block,
     _extract_4th_block,
@@ -1023,7 +1024,7 @@ def _render_overview_table(overview_filtered: pd.DataFrame,
     st.download_button(
         "📥 Выгрузить в Excel: Сводный план",
         data=excel_bytes,
-        file_name=f"Сводный_план_{datetime.now():%Y%m%d_%H%M}.xlsx",
+        file_name=export_filename("Сводный план"),
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         width='content',
         key="plan_overview_export",
@@ -1829,7 +1830,7 @@ def _render_export_button(sheets_table: pd.DataFrame,
     st.download_button(
         "📥 Выгрузить в Excel: лист «Листы»",
         data=export_bytes,
-        file_name=f"План_выдачи_листы_{datetime.now():%Y%m%d_%H%M}.xlsx",
+        file_name=export_filename("План выдачи, листы"),
         mime=MIME_XLSX,
         width='content',
         key="plan_export_excel",

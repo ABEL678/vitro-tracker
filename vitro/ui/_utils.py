@@ -8,7 +8,12 @@
 поэтому наивная группировка «разваливает» один лист на два.
 """
 
+import re
+from datetime import datetime
+
 import streamlit as st
+
+from vitro import config as _config
 
 # ---------------------------------------------------------------------------
 #  Таблица гомоглифов: кириллица → латиница
@@ -54,6 +59,91 @@ def clean_leaf_key(leaf) -> str:
     return normalize_homoglyphs(s)
 
 
+# ---------------------------------------------------------------------------
+#  Единое имя файла выгрузки
+# ---------------------------------------------------------------------------
+#: Символы, запрещённые в именах файлов Windows (и ломающие мессенджеры).
+_FORBIDDEN_CHARS = '\\/:*?"<>|'
+
+#: Максимум символов на название объекта (полное название проекта длинное).
+PROJECT_NAME_MAX_LEN = 100
+
+#: Максимум символов на имя файла целиком (Windows, вложения, архивы).
+EXPORT_FILENAME_MAX_LEN = 200
+
+#: Формат даты-штампа в имени файла.
+EXPORT_STAMP_FORMAT = "%Y%m%d_%H%M"
+
+
+def _sanitize_filename_part(value, max_len: int | None = None) -> str:
+    """
+    Приводит одну часть имени файла к безопасному виду:
+
+    * `\\ / : * ? " < > |` → `_`;
+    * переводы строк, табуляция и повторные пробелы → один пробел;
+    * края обрезаются, точки и подчёркивания по краям убираются;
+    * при `max_len` — обрезка с обрезкой хвостового пробела.
+    """
+    s = str(value if value is not None else "")
+    s = s.replace("\r", " ").replace("\n", " ").replace("\t", " ")
+    s = "".join(ch if ch not in _FORBIDDEN_CHARS else "_" for ch in s)
+    s = re.sub(r"\s+", " ", s).strip()
+    s = s.strip("._ ").strip()
+    if max_len is not None and max_len > 0 and len(s) > max_len:
+        s = s[:max_len].strip("._ ").strip()
+    return s
+
+
+def export_filename(what: str, ext: str = "xlsx", stamp: bool = True) -> str:
+    """
+    Единое имя файла любой выгрузки приложения.
+
+    Формат::
+
+        <PROJECT_CODE>_<PROJECT_NAME>_<what>_<ГГГГММДД_ЧЧММ>.<ext>
+
+    * `what` — короткое человекочитаемое описание содержимого
+      («Отчет по замечаниям КЖ», «Сводный план», «СО ВОР»…);
+    * `stamp=False` — без даты-штампа (для имён, где дата уже есть);
+    * если `PROJECT_CODE` и `PROJECT_NAME` пусты (старый `.env` на сервере),
+      возвращается прежний вид — без префикса: `<what>_<дата>.<ext>`.
+
+    Гарантии: запрещённые символы заменены, название объекта — не длиннее
+    `PROJECT_NAME_MAX_LEN`, имя файла целиком — не длиннее
+    `EXPORT_FILENAME_MAX_LEN` символов.
+    """
+    ext = str(ext or "").strip().lstrip(".").strip().lower() or "xlsx"
+    suffix = f".{ext}"
+
+    code = _sanitize_filename_part(getattr(_config, "PROJECT_CODE", ""))
+    obj = _sanitize_filename_part(
+        getattr(_config, "PROJECT_NAME", ""), PROJECT_NAME_MAX_LEN)
+    desc = _sanitize_filename_part(what) or "выгрузка"
+    tail = [datetime.now().strftime(EXPORT_STAMP_FORMAT)] if stamp else []
+    head = [part for part in (code, obj) if part]
+
+    budget = EXPORT_FILENAME_MAX_LEN - len(suffix)
+    stem = "_".join(head + [desc] + tail)
+
+    # Длинное имя: сначала урезаем описание, затем название объекта,
+    # и только в крайнем случае — всё вместе (код проекта не трогаем).
+    if len(stem) > budget:
+        overflow = len(stem) - budget
+        if len(desc) > 1:
+            cut = min(len(desc) - 1, overflow)
+            desc = desc[:len(desc) - cut].strip("._ ").strip() or desc[:1]
+            stem = "_".join(head + [desc] + tail)
+        if len(stem) > budget and obj:
+            cut = min(len(obj) - 1, len(stem) - budget)
+            if cut > 0:
+                obj = obj[:len(obj) - cut].strip("._ ").strip() or obj[:1]
+                head = [part for part in (code, obj) if part]
+                stem = "_".join(head + [desc] + tail)
+        if len(stem) > budget:
+            stem = stem[:budget].strip("._ ").strip() or "выгрузка"
+    return stem + suffix
+
+
 def download_plotly(fig, filename_base: str, key_suffix: str,
                     width: int = 1200, height: int = 700,
                     scale: float = 1.5):
@@ -61,7 +151,9 @@ def download_plotly(fig, filename_base: str, key_suffix: str,
     Универсальная кнопка скачивания Plotly-графика в PNG.
 
     fig           — plotly-фигура
-    filename_base — имя файла без расширения (например, «Отстающие_по_разбору»)
+    filename_base — описание содержимого без расширения (например,
+                    «Отстающие по разбору»); префикс проекта, санитизация
+                    и дата добавляются `export_filename`
     key_suffix    — уникальный ключ для Streamlit (чтобы не было DuplicateElementId)
     width/height  — размер PNG в пикселях
     scale         — масштаб (1.5 = retina-качество)
@@ -85,7 +177,7 @@ def download_plotly(fig, filename_base: str, key_suffix: str,
     st.download_button(
         "📷 PNG",
         data=png_bytes,
-        file_name=f"{filename_base}.png",
+        file_name=export_filename(filename_base, "png"),
         mime="image/png",
         key=key_suffix,
         width='stretch',

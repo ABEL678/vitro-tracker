@@ -49,6 +49,7 @@ from vitro.sqlite_db import (
     load_sovr_table, load_sovr_template,
     replace_sovr_template, sovr_template_meta,
 )
+from vitro.ui._utils import export_filename
 
 # ---------------------------------------------------------------------------
 #  Константы
@@ -1008,13 +1009,17 @@ def _safe_filename_part(value) -> str:
 
 
 def _sovr_export_filename(flt: dict | None = None) -> str:
-    """«СО_ВОР_выгрузка_ГГГГ-ММ-ДД.xlsx» + суффикс дисциплины."""
-    name = f"СО_ВОР_выгрузка_{date.today():%Y-%m-%d}"
+    """Имя выгрузки витрины: «СО ВОР выгрузка» + суффикс дисциплины.
+
+    Собирается общей функцией `export_filename` — с префиксом проекта
+    и датой вида ГГГГММДД_ЧЧММ.
+    """
+    what = "СО ВОР выгрузка"
     for disc in tuple((flt or {}).get("disc") or ()):
         part = _safe_filename_part(disc)
         if part:
-            name += f"_{part}"
-    return f"{name}.xlsx"
+            what += f" {part}"
+    return export_filename(what, "xlsx")
 
 
 # ---------------------------------------------------------------------------
@@ -1828,7 +1833,8 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
                 "📥 Скачать файл со статусами СО и ВОР",
                 data=existing_payload,
                 file_name=st.session_state.get(name_key)
-                or f"{_file_stem(filename)}_СО_ВОР.xlsx",
+                or export_filename(
+                    f"{_file_stem(filename)} СО ВОР", "xlsx"),
                 mime=("application/vnd.openxmlformats-officedocument"
                       ".spreadsheetml.sheet"),
                 width='stretch',
@@ -1968,7 +1974,8 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
                 "Не удалось добавить статусы СО и ВОР: пустой результат.")
             return
         st.session_state[payload_key] = payload
-        st.session_state[name_key] = f"{_file_stem(filename)}_СО_ВОР.xlsm"
+        st.session_state[name_key] = export_filename(
+            f"{_file_stem(filename)} СО ВОР", "xlsm")
         st.session_state.pop(sheets_key, None)
         # Контрольная проверка 22.28 (продолжение бага 6): без rerun кнопка
         # скачивания не появится до следующего взаимодействия — локальная
@@ -2028,7 +2035,7 @@ def _render_enrich_download(uploaded, key_prefix: str) -> None:
             "📥 Скачать файл со статусами СО и ВОР",
             data=payload,
             file_name=st.session_state.get(name_key)
-            or f"{_file_stem(filename)}_СО_ВОР.xlsx",
+            or export_filename(f"{_file_stem(filename)} СО ВОР", "xlsx"),
             mime=("application/vnd.openxmlformats-officedocument"
                   ".spreadsheetml.sheet"),
             width='stretch',

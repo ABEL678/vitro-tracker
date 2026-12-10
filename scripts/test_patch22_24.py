@@ -962,13 +962,14 @@ class TestSovrExcelExportFilters(unittest.TestCase):
         self.assertEqual(ws.cell(row=row, column=8).value, "B")
 
     def test_filename_with_discipline_suffix(self):
-        """Имя файла: дата + суффикс дисциплины."""
+        """Имя файла: общая функция (префикс проекта) + суффикс дисциплины + дата."""
         name = _sovr_export_filename(self._flt(disc=("03_ЭС",)))
-        self.assertTrue(name.startswith("СО_ВОР_выгрузка_"))
-        self.assertTrue(name.endswith("_03_ЭС.xlsx"))
+        self.assertIn("СО ВОР выгрузка 03_ЭС", name)
+        self.assertTrue(name.endswith(".xlsx"))
+        self.assertRegex(name, r"_\d{8}_\d{4}\.xlsx$")
         plain = _sovr_export_filename(self._flt())
         self.assertTrue(plain.endswith(".xlsx"))
-        self.assertNotIn("_03_ЭС", plain)
+        self.assertNotIn("03_ЭС", plain)
 
 
 # ===========================================================================
@@ -996,7 +997,7 @@ class TestEnrichExcelPlacement(unittest.TestCase):
         self.assertIn("_enrich_pipeline(", download_src)
         pipeline_src = inspect.getsource(so_vr._enrich_pipeline)
         self.assertIn("_enrich_svok_excel(", pipeline_src)
-        self.assertIn("_СО_ВОР.xlsx", download_src)
+        self.assertIn("СО ВОР", download_src)
 
     def test_enriched_preview(self):
         source = _create_svok_file([

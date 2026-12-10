@@ -19,3 +19,9 @@ HEADERS = {"Accept": "application/json;odata=verbose"}
 
 # Версия приложения
 APP_VERSION = "1.12 от 30.11.2026"
+
+# Префикс имён выгрузок: <код проекта>_<название объекта>_<что это>_<дата>
+# Задаётся в .env. Если переменных нет (старый .env на сервере) — пустые
+# строки, и имена файлов формируются по-прежнему, без префикса.
+PROJECT_CODE = os.getenv("PROJECT_CODE", "")
+PROJECT_NAME = os.getenv("PROJECT_NAME", "")

@@ -24,6 +24,7 @@ from vitro.sqlite_db import get_conn, update_category_safe
 from vitro._cache import versioned_cache
 from vitro.disciplines import discipline_name
 from vitro.ui._auth import ensure_user
+from vitro.ui._utils import export_filename
 from vitro.ui._filters import (
     _doc_status_group,
     _filter_by_blocks,
@@ -688,9 +689,7 @@ def _render_drilldown(df: pd.DataFrame, df_ours: pd.DataFrame):
         st.download_button(
             "⬇️ Скачать Excel",
             data=prepared[1],
-            file_name=(
-                f"Все_замечания_{datetime.now():%Y%m%d_%H%M}.xlsx"
-            ),
+            file_name=export_filename("Все замечания"),
             mime="application/vnd.openxmlformats-officedocument."
                  "spreadsheetml.sheet",
             width='stretch',
@@ -1132,9 +1131,7 @@ def _render_ready_for_a():
     st.download_button(
         "📥 Выгрузить в Excel",
         data=_export_rows_to_excel(display),
-        file_name=(
-            f"Готовы_к_переводу_в_А_{datetime.now():%Y%m%d_%H%M}.xlsx"
-        ),
+        file_name=export_filename("Готовы к переводу в A"),
         mime="application/vnd.openxmlformats-officedocument."
              "spreadsheetml.sheet",
         width='stretch',
@@ -1426,9 +1423,7 @@ def _render_customer_a_annulled():
         data=_export_rows_to_excel(
             _build_ca_view(filtered, collapse=False, limit=None)
         ),
-        file_name=(
-            f"Листы_A_и_аннулированные_{datetime.now():%Y%m%d_%H%M}.xlsx"
-        ),
+        file_name=export_filename("Листы A и аннулированные"),
         mime="application/vnd.openxmlformats-officedocument."
              "spreadsheetml.sheet",
         width='stretch',
@@ -1589,9 +1584,7 @@ def _render_closed_comments_registry(df_sheets: pd.DataFrame):
     st.download_button(
         "📥 Выгрузить в Excel",
         data=_export_rows_to_excel(display),
-        file_name=(
-            f"Закрытые_замечания_{datetime.now():%Y%m%d_%H%M}.xlsx"
-        ),
+        file_name=export_filename("Закрытые замечания"),
         mime="application/vnd.openxmlformats-officedocument."
              "spreadsheetml.sheet",
         width='stretch',

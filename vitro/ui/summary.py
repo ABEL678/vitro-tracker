@@ -21,7 +21,6 @@
 """
 
 import io
-from datetime import datetime
 
 import openpyxl
 import pandas as pd
@@ -30,6 +29,7 @@ import streamlit as st
 
 from vitro import exclusions
 from vitro.sqlite_db import get_conn
+from vitro.ui._utils import export_filename
 from vitro._cache import versioned_cache
 from vitro.sheets import unique_vitro_sheets
 from vitro.disciplines import discipline_name
@@ -1323,7 +1323,7 @@ def _render_summary_table(df: pd.DataFrame,
     st.download_button(
         "📥 Выгрузить в Excel",
         data=_export_summary_to_excel(view_with_total, group_label, level),
-        file_name=f"Разрез_{group_label}_{datetime.now():%Y%m%d_%H%M}.xlsx",
+        file_name=export_filename(f"Разрез: {group_label}"),
         mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         width='stretch',
         key=f"export_{level}",

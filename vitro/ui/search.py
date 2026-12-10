@@ -11,12 +11,12 @@
 """
 
 import io
-from datetime import datetime
 
 import pandas as pd
 import streamlit as st
 
 from vitro import exclusions
+from vitro.ui._utils import export_filename
 from vitro.sqlite_db import get_conn
 from vitro._cache import versioned_cache
 from vitro.ui._filters import (
@@ -363,7 +363,7 @@ def render():
             xlsx_bytes = _export_to_excel(df, query)
             st.session_state["search_export_bytes"] = xlsx_bytes
             st.session_state["search_export_filename"] = (
-                f"Поиск_{datetime.now():%Y%m%d_%H%M}.xlsx"
+                export_filename("Поиск по замечаниям")
             )
             st.success("Файл готов")
 
@@ -373,7 +373,8 @@ def render():
                 "⬇️ Скачать Excel",
                 data=st.session_state["search_export_bytes"],
                 file_name=st.session_state.get(
-                    "search_export_filename", "search.xlsx"),
+                    "search_export_filename")
+                or export_filename("Поиск по замечаниям"),
                 mime=("application/vnd.openxmlformats-officedocument"
                       ".spreadsheetml.sheet"),
                 width='stretch',

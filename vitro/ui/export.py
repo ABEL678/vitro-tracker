@@ -38,6 +38,7 @@ import streamlit as st
 
 from vitro import exclusions
 from vitro.sqlite_db import get_conn
+from vitro.ui._utils import export_filename
 from vitro._cache import versioned_cache
 from vitro.sheets import (
     KIT_STATUS_LOADED,
@@ -770,7 +771,7 @@ def _make_download(df: pd.DataFrame, filename_base: str, key_suffix: str,
             st.download_button(
                 label,
                 data=data,
-                file_name=f"{filename_base}_{datetime.now():%Y%m%d}.{ext}",
+                file_name=export_filename(filename_base, ext),
                 mime=mime,
                 width='stretch',
                 key=f"dl_{key_suffix}_{fmt}",
@@ -798,7 +799,7 @@ def _render_summaries():
         st.caption(f"Строк: **{len(df)}**")
         st.dataframe(df, width='stretch', hide_index=True,
                       height=400)
-        _make_download(df, "Сводка_по_дисциплинам", "sum_disc",
+        _make_download(df, "Сводка по дисциплинам", "sum_disc",
                         subtitle="Сводка замечаний по дисциплинам проекта")
 
     with tab2:
@@ -806,7 +807,7 @@ def _render_summaries():
         st.caption(f"Строк: **{len(df)}**")
         st.dataframe(df, width='stretch', hide_index=True,
                       height=400)
-        _make_download(df, "Сводка_по_комплектам", "sum_kit",
+        _make_download(df, "Сводка по комплектам", "sum_kit",
                         subtitle="Сводка замечаний по комплектам проекта")
 
     with tab3:
@@ -814,7 +815,7 @@ def _render_summaries():
         st.caption(f"Строк: **{len(df)}**")
         st.dataframe(df, width='stretch', hide_index=True,
                       height=400)
-        _make_download(df, "Сводка_по_разделам", "sum_sect",
+        _make_download(df, "Сводка по разделам", "sum_sect",
                         subtitle="Сводка замечаний по разделам проекта")
 
     st.divider()
@@ -939,14 +940,14 @@ def _render_analytics():
         st.caption(f"Строк: **{len(df)}**")
         st.dataframe(df, width='stretch', hide_index=True,
                       height=400)
-        _make_download(df, "Аналитика_авторов", "authors",
+        _make_download(df, "Аналитика авторов", "authors",
                         subtitle="Аналитика по авторам (активные замечания)")
 
     with tab2:
         df = _load_monthly_dynamics()
         st.caption(f"Месяцев: **{len(df)}**")
         st.dataframe(df, width='stretch', hide_index=True)
-        _make_download(df, "Динамика_по_месяцам", "monthly",
+        _make_download(df, "Динамика по месяцам", "monthly",
                         subtitle="Динамика: выдача, выполнено АТП ТЛП, "
                                   "закрытие заказчиком")
 
@@ -955,7 +956,7 @@ def _render_analytics():
         st.caption(f"Строк: **{len(df)}**")
         st.dataframe(df, width='stretch', hide_index=True,
                       height=400)
-        _make_download(df, "Топ_просрочек_АТП_ТЛП", "lagging",
+        _make_download(df, "Топ просрочек АТП ТЛП", "lagging",
                         subtitle="Комплекты с наибольшим числом "
                                   "просрочек АТП ТЛП")
 
@@ -1466,7 +1467,8 @@ def _render_kit_status_update():
             uploaded, sheet_name, col, None, KIT_STATUS_COL,
             sync_ts=_load_last_sync_date(),
         ),
-        file_name=f"{_extract_filename(uploaded)}_статусы_{datetime.now():%Y%m%d}.xlsx",
+        file_name=export_filename(
+            f"{_extract_filename(uploaded)} статусы", "xlsx"),
         mime=("application/vnd.openxmlformats-officedocument"
               ".spreadsheetml.sheet"),
         width='stretch',

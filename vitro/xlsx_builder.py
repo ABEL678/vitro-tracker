@@ -3,9 +3,11 @@
 Генератор форматированных XLSX-отчётов.
 Адаптация старого xlsx_builder.py под текущую БД.
 
-Создаёт:
-  - Отчет_по_замечаниям_<дисциплина>.xlsx — по каждому комплекту дисциплины.
-  - Отчет_по_замечаниям_Сводка.xlsx — 2 листа: по дисциплинам + по комплектам.
+Создаёт (имена — через общую функцию `export_filename`, с префиксом проекта):
+  - <код>_<объект>_Отчет по замечаниям <дисциплина>_<дата>.xlsx — по каждому
+    комплекту дисциплины.
+  - <код>_<объект>_Отчет по замечаниям Сводка_<дата>.xlsx — 2 листа:
+    по дисциплинам + по комплектам.
 """
 
 from pathlib import Path
@@ -23,6 +25,7 @@ from vitro import exclusions
 from vitro.sqlite_db import get_conn
 from vitro.sheets import dedup_document_rows
 from vitro.disciplines import discipline_name
+from vitro.ui._utils import export_filename
 
 
 # ---------------------------------------------------------------------------
@@ -481,7 +484,7 @@ def build_all_files(output_dir="Отчёты") -> list[Path]:
 
     for discipline in sorted(complexes_by_disc):
         complexes = sorted(complexes_by_disc[discipline], key=lambda x: x["code"])
-        file_name = f"Отчет_по_замечаниям_{discipline}.xlsx"
+        file_name = export_filename(f"Отчет по замечаниям {discipline}")
         output_path = output_dir / file_name
 
         wb = Workbook()
@@ -694,7 +697,8 @@ def build_all_files(output_dir="Отчёты") -> list[Path]:
     ws2.freeze_panes = "C2"
     ws2.auto_filter.ref = f"A1:T{tr2 - 1}"
 
-    summary_path = output_dir / "Отчет_по_замечаниям_Сводка.xlsx"
+    summary_path = output_dir / export_filename(
+        "Отчет по замечаниям Сводка")
     wb.save(summary_path)
     created.append(summary_path)
 
