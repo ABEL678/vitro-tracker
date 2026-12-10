@@ -35,6 +35,8 @@ downloads/
 .vscode/
 *.swp
 .kilo
+.gigacode
+.gigaide/
 
 # OS
 Thumbs.db
@@ -47,14 +49,7 @@ Thumbs.db
 *.bak
 *.bak.*
 *.orig
-*~* . b a k 
- 
- * . b a k . * 
- 
- 
-
-#Gigacode
-.gigacode
+*~
 
 # Временные файлы коммитов — не пушить
 COMMIT_MSG.txt
@@ -83,3 +78,8 @@ docs/
 patches/
 
 data/_tmp/
+
+# Служебные каталоги инструментов и аудиторские отчёты (локально, не в репозиторий)
+.dsh/
+.expert-routing/
+/Аудит_*/
