@@ -389,6 +389,10 @@ def _load_author_comments(author: str,
         "vitro_guid", "vitro_version",
     ]].copy()
 
+    # Дата — настоящий datetime в МСК (см. _to_msk)
+    if "created" in view.columns:
+        view["created"] = _to_msk(view["created"])
+
     # Собираем прямую ссылку на замечание в Витро
     view["_vitro_url"] = view.apply(
         lambda r: build_vitro_comment_url(
@@ -411,7 +415,7 @@ def _load_author_comments(author: str,
         "category": "Категория",
         "_vitro_url": "Витро",
     })
-    return view
+    return _order_comment_columns(view)
 
 
 _CAT_LABELS = {
@@ -435,6 +439,40 @@ _COMMENTS_RENAME = {
     "_vitro_url": "Витро",
 }
 
+# Порядок колонок таблицы «Все замечания» и её выгрузки в Excel (ТЗ владельца).
+_COMMENTS_COLUMNS = [
+    "Дисциплина", "Комплект", "Лист", "Статус листа", "ID",
+    "Замечание", "Витро", "Статус замечания", "Создано", "Категория",
+]
+
+# Дата «Создано»: показ в таблице и числовой формат ячейки в Excel (МСК).
+_CREATED_FMT = "DD.MM.YYYY HH:mm"
+_MSK_TZ = "Europe/Moscow"
+
+
+def _to_msk(series):
+    """ISO-UTC из БД (`2026-10-15T14:43:15Z`) → datetime64[Europe/Moscow].
+
+    Возвращает настоящий datetime (не строку), чтобы сортировка и фильтры
+    по дате работали штатно. Пустое или нераспознанное значение → NaT:
+    таблица и выгрузка не падают.
+
+    Почему pandas, а не `time_utils.fmt_msk`: `fmt_msk` считает, что строка
+    из БД уже в МСК (`parse_msk` → `replace(tzinfo=MSK)`), — для UTC-строки
+    `...Z` он теряет 3 часа, и формат у него «ДД.ММ.ГГГГ, ЧЧ:ММ».
+    `tz_convert` пересчитывает по базе часовых поясов IANA: переход через
+    полночь не даёт сдвига на сутки.
+    """
+    dt = pd.to_datetime(series, utc=True, format="ISO8601", errors="coerce")
+    return dt.dt.tz_convert(_MSK_TZ)
+
+
+def _order_comment_columns(view: pd.DataFrame) -> pd.DataFrame:
+    """Ставит колонки в порядок ТЗ; неожиданные колонки — в конец."""
+    head = [c for c in _COMMENTS_COLUMNS if c in view.columns]
+    tail = [c for c in view.columns if c not in head]
+    return view[head + tail]
+
 
 def _build_cat_data(df: pd.DataFrame) -> pd.DataFrame:
     """Данные для бублика категорий по переданному срезу."""
@@ -455,6 +493,10 @@ def _build_comments_view(df: pd.DataFrame) -> pd.DataFrame:
     cols = [c for c in cols if c in df.columns]
     view = df[cols].copy()
 
+    # Дата — настоящий datetime в МСК (см. _to_msk)
+    if "created" in view.columns:
+        view["created"] = _to_msk(view["created"])
+
     view["_vitro_url"] = view.apply(
         lambda r: build_vitro_comment_url(
             r["vitro_guid"], r["vitro_version"], r["id"]
@@ -463,7 +505,7 @@ def _build_comments_view(df: pd.DataFrame) -> pd.DataFrame:
     )
 
     view = view.drop(columns=["vitro_guid", "vitro_version"], errors="ignore")
-    return view.rename(columns=_COMMENTS_RENAME)
+    return _order_comment_columns(view.rename(columns=_COMMENTS_RENAME))
 
 
 def _render_drilldown(df: pd.DataFrame, df_ours: pd.DataFrame):
@@ -608,8 +650,52 @@ def _render_drilldown(df: pd.DataFrame, df_ours: pd.DataFrame):
                 width=90,
                 help="Открыть замечание в Витро (подсветится на листе)",
             ),
+            "Создано": st.column_config.DatetimeColumn(
+                "Создано",
+                format=_CREATED_FMT,
+                timezone=_MSK_TZ,
+                width=150,
+                help="Дата и время постановки замечания (МСК)",
+            ),
         },
     )
+
+    # Выгрузка: полный отфильтрованный список (не только 500 показанных строк).
+    # Даты уходят в файл настоящими датами Excel — формат ячейки «ДД.ММ.ГГГГ ЧЧ:ММ».
+    #
+    # Файл формируется по кнопке: на 19 тыс. строк это ~8 секунд, а таблица
+    # перерисовывается на каждое действие с фильтрами. Готовый файл держим в
+    # session_state вместе с отпечатком среза, чтобы повторная перерисовка
+    # не собирала его заново.
+    export_sig = (
+        sel, len(chart_df),
+        int(chart_df["id"].sum()) if "id" in chart_df.columns else 0,
+    )
+    if st.button(
+        "📥 Подготовить выгрузку в Excel",
+        key="authors_comments_prepare",
+        help="В файл попадают все замечания по текущим фильтрам, "
+             "а не только показанные строки.",
+    ):
+        with st.spinner("Формируем файл…"):
+            st.session_state["authors_comments_xlsx"] = (
+                export_sig,
+                _export_rows_to_excel(_build_comments_view(chart_df)),
+            )
+
+    prepared = st.session_state.get("authors_comments_xlsx")
+    if prepared and prepared[0] == export_sig:
+        st.download_button(
+            "⬇️ Скачать Excel",
+            data=prepared[1],
+            file_name=(
+                f"Все_замечания_{datetime.now():%Y%m%d_%H%M}.xlsx"
+            ),
+            mime="application/vnd.openxmlformats-officedocument."
+                 "spreadsheetml.sheet",
+            width='stretch',
+            key="authors_comments_export",
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1127,7 +1213,11 @@ def _build_ca_view(df: pd.DataFrame,
         view = view.head(limit)
 
     cols = [c for c in _CA_COLUMNS if c in view.columns]
-    return view[cols].copy().rename(columns=_CA_COLUMNS)
+    out = view[cols].copy()
+    # Дата «Создано» — настоящий datetime в МСК (как в таблице «Все замечания»)
+    if "created" in out.columns:
+        out["created"] = _to_msk(out["created"])
+    return out.rename(columns=_CA_COLUMNS)
 
 
 @st.cache_data(ttl=3600, show_spinner=False, max_entries=4)
@@ -1141,6 +1231,12 @@ def _export_rows_to_excel(df: pd.DataFrame) -> bytes:
     def _cell_value(v):
         if v is None or pd.isna(v):
             return ""
+        if isinstance(v, pd.Timestamp):
+            v = v.to_pydatetime()
+        if isinstance(v, datetime):
+            # Excel не хранит таймзоны: значение уже пересчитано в МСК,
+            # поэтому снимаем только метку пояса — сами цифры не меняются.
+            return v.replace(tzinfo=None) if v.tzinfo is not None else v
         if isinstance(v, numbers.Number) and not isinstance(v, complex):
             return v
         if isinstance(v, str):
@@ -1158,20 +1254,34 @@ def _export_rows_to_excel(df: pd.DataFrame) -> bytes:
     for row in df.itertuples(index=False, name=None):
         ws.append([_cell_value(v) for v in row])
 
+    # Номера колонок с датой — чтобы задать им числовой формат Excel
+    # (иначе дата попадёт в файл текстом и снова станет нечитаемой).
+    date_cols = {
+        i for i, dtype in enumerate(df.dtypes, start=1)
+        if pd.api.types.is_datetime64_any_dtype(dtype)
+    }
+
     width_map = {
         "Группа": 32,
+        "Дисциплина": 12,
         "ID": 10,
         "Комплект": 24,
         "Лист": 22,
         "Замечание": 70,
+        "Витро": 12,
         "Статус замечания": 18,
         "Статус листа": 14,
         "Автор": 26,
         "Создано": 18,
+        "Категория": 20,
         "Наш ответ": 14,
     }
     for c, name in enumerate(headers, start=1):
         ws.column_dimensions[get_column_letter(c)].width = width_map.get(name, 16)
+
+    for c in date_cols:
+        for r in range(2, ws.max_row + 1):
+            ws.cell(row=r, column=c).number_format = _CREATED_FMT
 
     header_fill = PatternFill(start_color="D6E4F0", end_color="D6E4F0",
                               fill_type="solid")
@@ -1337,7 +1447,9 @@ def _render_customer_a_annulled():
             "Статус замечания": st.column_config.TextColumn(width=140),
             "Статус листа": st.column_config.TextColumn(width=120),
             "Автор": st.column_config.TextColumn(width=170),
-            "Создано": st.column_config.TextColumn(width=120),
+            "Создано": st.column_config.DatetimeColumn(
+                "Создано", format=_CREATED_FMT, timezone=_MSK_TZ, width=150,
+            ),
             "Наш ответ": st.column_config.TextColumn(width=120),
         },
     )
