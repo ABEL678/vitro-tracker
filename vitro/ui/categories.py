@@ -19,7 +19,7 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
-from vitro import exclusions
+from vitro import exclusions, groups
 from vitro.sqlite_db import (
     get_conn,
     load_remarks_for_editor,
@@ -358,7 +358,7 @@ def _render_analysis():
     cross = _load_category_by_status()
     if not cross.empty:
         st.dataframe(
-            cross,
+            groups.zebra_only(cross),
             width='stretch',
             hide_index=True,
             column_config={
@@ -414,7 +414,8 @@ def _render_analysis():
     st.markdown("### 🎯 Активность специалистов по категоризации")
     activity = _load_user_activity()
     if not activity.empty:
-        st.dataframe(activity, width='stretch', hide_index=True)
+        st.dataframe(groups.zebra_only(activity), width='stretch',
+                     hide_index=True)
 
         fig = px.bar(
             activity.sort_values("Изменений", ascending=True),
@@ -566,6 +567,10 @@ def _render_editor():
     ]
     view = view[[c for c in desired_order if c in view.columns]]
 
+    # Редактор категорий: зебру НЕ накладываем. Streamlit 1.64 применяет
+    # стили pandas.Styler в st.data_editor только к НЕредактируемым колонкам
+    # (см. докстринг st.data_editor), поэтому полоски были бы разорваны на
+    # колонке «Категория» — вкладка остаётся без зебры осознанно.
     edited = st.data_editor(
         view,
         column_config={
@@ -864,7 +869,7 @@ def _render_import():
 
         if file_stats:
             st.markdown("**Диагностика файлов:**")
-            st.dataframe(pd.DataFrame(file_stats),
+            st.dataframe(groups.zebra_only(pd.DataFrame(file_stats)),
                          width='stretch', hide_index=True)
 
         if not all_rows:
@@ -887,14 +892,16 @@ def _render_import():
 
         dist = combined_unique["category"].value_counts(dropna=False).reset_index()
         dist.columns = ["Категория", "Количество"]
-        st.dataframe(dist, width='stretch', hide_index=True)
+        st.dataframe(groups.zebra_only(dist), width='stretch',
+                     hide_index=True)
 
         if unknown_cat > 0:
             st.warning("Значения, которые не удалось распознать:")
             unknown_df = combined_unique[combined_unique["category"].isna()][
                 ["id", "category_raw", "source_file", "source_sheet"]
             ].head(20)
-            st.dataframe(unknown_df, width='stretch', hide_index=True)
+            st.dataframe(groups.zebra_only(unknown_df), width='stretch',
+                         hide_index=True)
 
     st.divider()
     st.markdown("#### 👤 Автор импорта")

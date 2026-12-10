@@ -19,7 +19,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from vitro import exclusions
+from vitro import exclusions, groups
 from vitro.sqlite_db import get_conn
 from vitro.workdays import add_workdays, parse_date, workdays_between
 from vitro.text_utils import clean_leaf_key
@@ -683,7 +683,7 @@ def render():
     )
 
     st.dataframe(
-        table.head(500),
+        groups.zebra_only(table.head(500)),
         width='stretch', hide_index=True, height=600,
         column_config={
             "ID": st.column_config.NumberColumn(width=80),

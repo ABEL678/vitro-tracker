@@ -27,7 +27,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from vitro import exclusions
+from vitro import exclusions, groups
 from vitro.sqlite_db import get_conn
 from vitro.ui._utils import export_filename
 from vitro._cache import versioned_cache
@@ -1317,7 +1317,12 @@ def _render_summary_table(df: pd.DataFrame,
     # --- Отображение: все строки (строка ИТОГО должна быть видна) ---
     display_df = view_with_total.copy()
     display_count = len(display_df)  # ← считаем до применения стиля
-    display_df = display_df.style.apply(_style_row, axis=1)
+    # Сначала общая зебра (цвета — только из vitro/groups.py), затем поверх
+    # неё стиль строки ИТОГО: в CSS побеждает последнее объявление, поэтому
+    # серый фон и жирный шрифт ИТОГО остаются как были.
+    display_df = groups.zebra_only(display_df)
+    if not isinstance(display_df, pd.DataFrame):
+        display_df = display_df.apply(_style_row, axis=1)
 
     # --- Кнопка выгрузки в Excel (полные данные) ---
     st.download_button(

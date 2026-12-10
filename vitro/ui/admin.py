@@ -16,6 +16,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
+from vitro import groups
 from vitro.sqlite_db import get_conn, db_stats, log_event
 from vitro.time_utils import fmt_msk
 
@@ -89,7 +90,8 @@ def _render_db_stats():
         st.markdown("**Последние снимки истории:**")
         snap_df = pd.DataFrame([dict(r) for r in last_snapshots])
         snap_df.columns = ["Дата снимка", "Комплектов"]
-        st.dataframe(snap_df, width='stretch', hide_index=True)
+        st.dataframe(groups.zebra_only(snap_df), width='stretch',
+                     hide_index=True)
 
 
 # ---------------------------------------------------------------------------
@@ -341,8 +343,13 @@ def _style_status(val):
     return ""
 
 
-def _apply_status_style(df: pd.DataFrame):
-    styler = df.style
+def _apply_status_style(styler):
+    """Палитра статусов поверх зебры: `pandas.Styler` уже с фоном строк.
+
+    Принимает Styler (а не DataFrame), чтобы порядок слоёв был явным:
+    зебра — первым слоем, цвета статусов — вторым (в CSS побеждает
+    последнее объявление, поэтому «OK»/«ERROR» остаются зелёным/красным).
+    """
     if hasattr(styler, "map"):
         return styler.map(_style_status, subset=["Статус"])
     return styler.applymap(_style_status, subset=["Статус"])
@@ -371,7 +378,8 @@ def _render_logs_tab():
             stats = _load_events_stats()
             if not stats.empty:
                 st.markdown("##### Сводка по событиям")
-                st.dataframe(stats, width='stretch', hide_index=True)
+                st.dataframe(groups.zebra_only(stats), width='stretch',
+                             hide_index=True)
 
                 fig = px.bar(
                     stats.sort_values("Количество", ascending=True),
@@ -387,7 +395,7 @@ def _render_logs_tab():
             st.divider()
             st.markdown(f"##### Последние {len(df)} записей")
 
-            styled = _apply_status_style(df)
+            styled = _apply_status_style(groups.zebra_only(df))
             st.dataframe(styled, width='stretch',
                          hide_index=True, height=500)
 
@@ -428,7 +436,7 @@ def _render_logs_tab():
         st.divider()
         st.markdown(f"##### Последние {len(activity)} изменений категорий")
 
-        st.dataframe(activity, width='stretch',
+        st.dataframe(groups.zebra_only(activity), width='stretch',
                      hide_index=True, height=500)
 
 

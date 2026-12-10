@@ -42,7 +42,9 @@ GROUP_ID_COL = "vitro_group_id"
 # чтобы сортировка по клику шла как по числу, а не как по тексту.
 GROUP_TABLE_COL = "№ группы"
 
-# Фоны таблиц «Авторы» и «Поиск» (см. `zebra_style`).
+# Фоны ВСЕХ таблиц приложения (см. `zebra_style`) — единственное место,
+# где заданы цвета зебры. Вкладки свои оттенки не хардкодят: они зовут
+# `zebra_style` / `zebra_only`, а цвета берутся отсюда.
 #
 # Владелец: «сделай ненавязчивую зебру чтобы строчки не рябили» — поэтому
 # оба оттенка очень светлые, насыщенных цветов нет. Подсветка группы стала
@@ -243,7 +245,7 @@ def _repeated_numbers(df: pd.DataFrame, col: str) -> set:
     return {float(v) for v in counts[counts > 1].index}
 
 
-def row_backgrounds(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
+def row_backgrounds(df: pd.DataFrame, col: str | None = GROUP_TABLE_COL,
                     zebra_bg: str = ZEBRA_BG,
                     group_bg: str = GROUP_BG) -> list:
     """CSS-фон каждой строки среза — по порядку строк (позиция, не индекс).
@@ -254,10 +256,15 @@ def row_backgrounds(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
     получает один и тот же `group_bg`, поэтому зебра её не перебивает
     и цвет группы одинаков у всех её строк.
 
+    `col=None` — только зебра, без подсветки групп (таблицы, в которых
+    номера групп нет или он не нужен).
+
     Пустой срез → пустой список (не падает).
     """
     backgrounds = [zebra_bg if pos % 2 == 0 else ""
                    for pos in range(len(df) if df is not None else 0)]
+    if col is None or df is None:
+        return backgrounds
     repeated = _repeated_numbers(df, col)
     if not repeated or not backgrounds:
         return backgrounds
@@ -270,31 +277,66 @@ def row_backgrounds(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
     return backgrounds
 
 
-def zebra_style(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
-                zebra_bg: str = ZEBRA_BG, group_bg: str = GROUP_BG):
-    """Ненавязчивая зебра строк + приглушённая подсветка групп.
+def _styler_cell_limit() -> int:
+    """Сколько ячеек pandas готов стилизовать (лимит `styler.render`).
 
-    Одна функция на оба больших среза — «Все замечания — все авторы»
-    (vitro/ui/authors.py) и результаты поиска (vitro/ui/search.py).
+    `st.dataframe` вызывает `marshall_styler`, а тот падает с
+    `StreamlitAPIException`, если ячеек больше этого лимита. Проверяем
+    заранее, чтобы вкладка не уронилась из-за зебры.
+    """
+    try:
+        return int(pd.options.styler.render.max_elements)
+    except Exception:  # noqa: BLE001 — чужой конфиг не должен ронять таблицу
+        return 262144
+
+
+def zebra_style(df: pd.DataFrame, col: str | None = GROUP_TABLE_COL,
+                zebra_bg: str = ZEBRA_BG, group_bg: str = GROUP_BG,
+                group_highlight: bool = True,
+                skip_cols=(), base=None):
+    """Ненавязчивая зебра строк + (по желанию) приглушённая подсветка групп.
+
+    Одна функция на ВСЕ таблицы приложения (`st.dataframe`); цвета живут
+    только здесь.
 
     Что рисует (фон ставится на ВСЕ ячейки строки одинаково, чтобы не было
     «пятен» от соседних стилей):
       * чётные строки (позиции 0, 2, 4…) — очень светлый серо-голубой
         `zebra_bg` (#F6F8FA), нечётные — без заливки;
-      * строки, чей № группы повторяется в срезе, — спокойный голубой
-        `group_bg` (#E4EEF9) поверх зебры: цвет группы одинаков у всех её
-        строк и не зависит от позиции строки.
+      * если `group_highlight=True` и в срезе есть колонка «№ группы»:
+        строки, чей номер группы повторяется, получают `group_bg` (#E4EEF9)
+        поверх зебры — цвет группы одинаков у всех её строк и не зависит
+        от позиции строки.
+
+    Режимы:
+      * `groups.zebra_only(df)` — только зебра, без подсветки групп
+        (Сводка, Сроки, План, Категории, Экспорт, СО/ВОР, Управление);
+      * `zebra_style(df)` — зебра + подсветка групп (Авторы, Поиск);
+      * `group_highlight=False` — то же, что `zebra_only`;
+      * `skip_cols=("Статус",)` — колонки, которые красит СВОЙ стиль
+        вызывающей вкладки (например палитра статусов в журнале
+        «Управления»): их зебра не трогает;
+      * `base=<Styler>` — дописать зебру к уже существующему Styler
+        (сначала зебра, потом свои цвета: в CSS побеждает последнее
+        объявление, поэтому цвета вкладки остаются видны).
 
     Возвращает `pandas.Styler` для любого непустого среза; пустой срез
     (и `None`) возвращается как есть — Styler на пустой таблице не нужен.
     Одна строка, таблица без колонки «№ группы», срез без групп и
-    повторяющийся индекс не падают.
+    повторяющийся индекс не падают. Если ячеек больше лимита pandas
+    (`styler.render.max_elements`, по умолчанию 262 144) — возвращаем срез
+    БЕЗ стиля: лучше таблица без полосок, чем упавшая вкладка.
 
     Только фон, никакого форматирования значений: форматирование остаётся
-    за `column_config` (для `st.dataframe`/`st.data_editor` Styler нужен
-    именно для цвета — см. документацию Streamlit 1.64), поэтому
-    `LinkColumn` «Витро», `NumberColumn` «№ группы» и `DatetimeColumn`
-    «Создано» продолжают работать.
+    за `column_config` (для `st.dataframe` Styler нужен именно для цвета —
+    см. документацию Streamlit 1.64), поэтому `LinkColumn` «Витро»,
+    `NumberColumn` «№ группы» и `DatetimeColumn` «Создано» продолжают
+    работать.
+
+    `st.data_editor` здесь не обслуживается: Streamlit 1.64 применяет
+    стили Styler только к НЕредактируемым колонкам, поэтому в редакторах
+    полоски были бы разорваны на редактируемой колонке — их оставляем
+    без зебры (это не забывчивость, а осознанное ограничение).
     """
     if df is None or df.empty:
         return df
@@ -302,20 +344,49 @@ def zebra_style(df: pd.DataFrame, col: str = GROUP_TABLE_COL,
     # `Styler.apply` не работает с неуникальным индексом (KeyError),
     # а срез после фильтров может прийти с повторами. Индекс в таблицах
     # скрыт (`hide_index=True`), поэтому сбрасываем его только при повторах.
-    frame = df if df.index.is_unique else df.reset_index(drop=True)
+    # С готовым `base` индекс трогать нельзя — он должен совпадать со Styler.
+    if base is not None:
+        if not df.index.is_unique:
+            return base          # не рискуем: оставляем только цвета вкладки
+        frame = df
+    else:
+        frame = df if df.index.is_unique else df.reset_index(drop=True)
 
-    backgrounds = row_backgrounds(frame, col=col, zebra_bg=zebra_bg,
-                                  group_bg=group_bg)
+    cols = [c for c in frame.columns if c not in skip_cols]
+    if not cols:
+        return base if base is not None else frame
+
+    # Лимит pandas: выше него `st.dataframe` упадёт на marshall_styler.
+    if int(frame.size) > _styler_cell_limit():
+        return base if base is not None else frame
+
+    backgrounds = row_backgrounds(
+        frame,
+        col=col if group_highlight else None,
+        zebra_bg=zebra_bg, group_bg=group_bg,
+    )
     css_frame = pd.DataFrame(
-        [[f"background-color: {css}" if css else ""] * len(frame.columns)
+        [[f"background-color: {css}" if css else ""] * len(cols)
          for css in backgrounds],
-        index=frame.index, columns=frame.columns,
+        index=frame.index, columns=cols,
     )
 
     def _apply(_frame) -> pd.DataFrame:
         return css_frame
 
-    return frame.style.apply(_apply, axis=None)
+    target = base if base is not None else frame.style
+    return target.apply(_apply, axis=None, subset=cols)
+
+
+def zebra_only(df: pd.DataFrame, **kwargs):
+    """Ненавязчивая зебра без подсветки групп.
+
+    Короткий режим `zebra_style` для таблиц, где номеров групп нет:
+    Сводка, Сроки, План выдачи, Категории, Экспорт, СО/ВОР, Управление.
+    Цвета — те же, из этого модуля (`ZEBRA_BG`).
+    """
+    kwargs.setdefault("group_highlight", False)
+    return zebra_style(df, **kwargs)
 
 
 def highlight_groups(df: pd.DataFrame, col: str = GROUP_TABLE_COL):

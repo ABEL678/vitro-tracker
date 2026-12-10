@@ -336,7 +336,7 @@ def _render_authors_table(df: pd.DataFrame):
     }).sort_values("Всего выдал", ascending=False)
 
     st.dataframe(
-        table,
+        groups.zebra_only(table),
         width='stretch',
         hide_index=True,
         height=600,
@@ -957,6 +957,10 @@ def _render_waiting_review():
             .replace(",", " ")
         )
 
+    # Редактор категорий: зебру НЕ накладываем. Streamlit 1.64 применяет
+    # стили pandas.Styler в st.data_editor только к НЕредактируемым колонкам
+    # (см. докстринг st.data_editor), поэтому полоски были бы разорваны на
+    # колонке «Категория» — это хуже, чем ровная таблица без полосок.
     edited = st.data_editor(
         view_limited,
         column_config={
@@ -1221,7 +1225,7 @@ def _render_ready_for_a():
     ]]
 
     st.dataframe(
-        display,
+        groups.zebra_only(display),
         width='stretch', hide_index=True, height=600,
         column_config={
             "Шифр комплекта": st.column_config.TextColumn(width=240),
@@ -1540,7 +1544,7 @@ def _render_customer_a_annulled():
     )
 
     st.dataframe(
-        table,
+        groups.zebra_only(table),
         width='stretch', hide_index=True, height=600,
         column_config={
             "Группа": st.column_config.TextColumn(width=160),
@@ -1708,7 +1712,7 @@ def _render_closed_comments_registry(df_sheets: pd.DataFrame):
     ]]
 
     st.dataframe(
-        display,
+        groups.zebra_only(display),
         width='stretch', hide_index=True, height=500,
         column_config={
             "Шифр комплекта": st.column_config.TextColumn(width=240),

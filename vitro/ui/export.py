@@ -36,7 +36,7 @@ from openpyxl.utils import get_column_letter, range_boundaries
 import pandas as pd
 import streamlit as st
 
-from vitro import exclusions
+from vitro import exclusions, groups
 from vitro.sqlite_db import get_conn
 from vitro.ui._utils import export_filename
 from vitro._cache import versioned_cache
@@ -797,7 +797,7 @@ def _render_summaries():
     with tab1:
         df = _load_discipline_summary()
         st.caption(f"Строк: **{len(df)}**")
-        st.dataframe(df, width='stretch', hide_index=True,
+        st.dataframe(groups.zebra_only(df), width='stretch', hide_index=True,
                       height=400)
         _make_download(df, "Сводка по дисциплинам", "sum_disc",
                         subtitle="Сводка замечаний по дисциплинам проекта")
@@ -805,7 +805,7 @@ def _render_summaries():
     with tab2:
         df = _load_complex_summary()
         st.caption(f"Строк: **{len(df)}**")
-        st.dataframe(df, width='stretch', hide_index=True,
+        st.dataframe(groups.zebra_only(df), width='stretch', hide_index=True,
                       height=400)
         _make_download(df, "Сводка по комплектам", "sum_kit",
                         subtitle="Сводка замечаний по комплектам проекта")
@@ -813,7 +813,7 @@ def _render_summaries():
     with tab3:
         df = _load_section_summary()
         st.caption(f"Строк: **{len(df)}**")
-        st.dataframe(df, width='stretch', hide_index=True,
+        st.dataframe(groups.zebra_only(df), width='stretch', hide_index=True,
                       height=400)
         _make_download(df, "Сводка по разделам", "sum_sect",
                         subtitle="Сводка замечаний по разделам проекта")
@@ -906,7 +906,7 @@ def _render_comments_export():
         if sel_cols:
             df = df[sel_cols]
 
-    st.dataframe(df.head(200), width='stretch',
+    st.dataframe(groups.zebra_only(df.head(200)), width='stretch',
                   hide_index=True, height=400)
     if len(df) > 200:
         st.caption("Показаны первые 200 строк. В выгрузку попадут все.")
@@ -938,7 +938,7 @@ def _render_analytics():
     with tab1:
         df = _load_authors_analytics()
         st.caption(f"Строк: **{len(df)}**")
-        st.dataframe(df, width='stretch', hide_index=True,
+        st.dataframe(groups.zebra_only(df), width='stretch', hide_index=True,
                       height=400)
         _make_download(df, "Аналитика авторов", "authors",
                         subtitle="Аналитика по авторам (активные замечания)")
@@ -946,7 +946,7 @@ def _render_analytics():
     with tab2:
         df = _load_monthly_dynamics()
         st.caption(f"Месяцев: **{len(df)}**")
-        st.dataframe(df, width='stretch', hide_index=True)
+        st.dataframe(groups.zebra_only(df), width='stretch', hide_index=True)
         _make_download(df, "Динамика по месяцам", "monthly",
                         subtitle="Динамика: выдача, выполнено АТП ТЛП, "
                                   "закрытие заказчиком")
@@ -954,7 +954,7 @@ def _render_analytics():
     with tab3:
         df = _load_lagging_complexes(limit=50)
         st.caption(f"Строк: **{len(df)}**")
-        st.dataframe(df, width='stretch', hide_index=True,
+        st.dataframe(groups.zebra_only(df), width='stretch', hide_index=True,
                       height=400)
         _make_download(df, "Топ просрочек АТП ТЛП", "lagging",
                         subtitle="Комплекты с наибольшим числом "
@@ -1450,7 +1450,7 @@ def _render_kit_status_update():
 
     result = result.astype(str)
     st.dataframe(
-        result.head(10).astype(str),
+        groups.zebra_only(result.head(10).astype(str)),
         width='stretch',
         hide_index=True,
         height=300,

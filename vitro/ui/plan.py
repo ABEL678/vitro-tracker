@@ -141,7 +141,7 @@ import pandas as pd
 import plotly.express as px
 import streamlit as st
 
-from vitro import exclusions
+from vitro import exclusions, groups
 from vitro.sqlite_db import (
     get_conn,
     load_plan_kits,
@@ -953,6 +953,11 @@ def _render_overview_table(overview_filtered: pd.DataFrame,
     display_before, valid_codes = _overview_to_grouped_display(
         overview_period)
 
+    # Сводный план: это РЕДАКТОР срока («Срок готовности» — единственная
+    # редактируемая колонка). Зебру НЕ накладываем: Streamlit 1.64 применяет
+    # стили pandas.Styler в st.data_editor только к НЕредактируемым колонкам
+    # (см. докстринг st.data_editor), поэтому полоски были бы разорваны на
+    # колонке срока — оставляем ровную таблицу, как есть.
     edited = st.data_editor(
         display_before,
         width='stretch',
@@ -1872,7 +1877,7 @@ def _render_sheet_plan_table(sheets_table: pd.DataFrame,
 
     shown = sheets_table.head(MAX_DETAIL_ROWS)
     st.dataframe(
-        shown,
+        groups.zebra_only(shown),
         width='stretch',
         hide_index=True,
         height=min(max(len(shown) * 44 + 40, 300), 900),
@@ -2026,7 +2031,7 @@ def _render_import_block() -> None:
                     f"**{len(kits_rows)}**")
                 df_kits = pd.DataFrame(kits_rows).head(300)
                 st.dataframe(
-                    df_kits.rename(columns={
+                    groups.zebra_only(df_kits.rename(columns={
                         "code": "Шифр комплекта",
                         "name": "Наименование комплекта",
                         "discipline": "Дисциплина",
@@ -2036,7 +2041,7 @@ def _render_import_block() -> None:
                         "due_comment": "Пояснение",
                         "updated_at": "Обновлён",
                         "updated_by": "Кем",
-                    }),
+                    })),
                     width='stretch', hide_index=True, height=200,
                     column_config={
                         "Шифр комплекта": st.column_config.TextColumn(
@@ -2139,13 +2144,13 @@ def _render_import_block() -> None:
                 if "title" in df_drw.columns:
                     df_drw = df_drw.rename(columns={"title": "Наименование чертежа"})
                 st.dataframe(
-                    df_drw.rename(columns={
+                    groups.zebra_only(df_drw.rename(columns={
                         "kit_code": "Шифр комплекта",
                         "planned_date": "Плановая дата",
                         "discipline": "Дисциплина",
                         "section": "Раздел",
                         "source_file": "Файл",
-                    }),
+                    })),
                     width='stretch', hide_index=True, height=200,
                     column_config={
                         "Шифр комплекта": st.column_config.TextColumn(
@@ -2343,7 +2348,7 @@ def _render_import_log() -> None:
             st.caption("Записей ещё нет — загрузите ведомости.")
             return
         st.dataframe(
-            df_log,
+            groups.zebra_only(df_log),
             width='stretch', hide_index=True,
             height=min(max(len(df_log) * 36 + 40, 200), 420),
             column_config={

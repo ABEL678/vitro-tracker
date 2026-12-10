@@ -43,6 +43,7 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 from openpyxl.worksheet.cell_range import CellRange
 
+from vitro import groups
 from vitro._cache import versioned_cache
 from vitro.sheets import looks_like_rd_code, normalize_kit_code
 from vitro.sqlite_db import (
@@ -785,7 +786,7 @@ def _render_sovr_table(df: pd.DataFrame, flt: dict,
         display["№ процесса"] = display["№ процесса"].apply(_fmt_workflow)
 
         st.dataframe(
-            display,
+            groups.zebra_only(display),
             width='stretch',
             hide_index=True,
             height=min(max(len(display) * 36 + 40, 200), 600),
