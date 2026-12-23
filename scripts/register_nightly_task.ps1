@@ -51,8 +51,7 @@ $Settings = New-ScheduledTaskSettingsSet `
 $UserId = if ($env:USERDOMAIN) { "$env:USERDOMAIN\$env:USERNAME" } else { $env:USERNAME }
 $Principal = New-ScheduledTaskPrincipal `
     -UserId $UserId `
-    -LogonType $LogonType `
-    -RunLevel Highest
+    -LogonType $LogonType
 
 Register-ScheduledTask `
     -TaskName $TaskName `
