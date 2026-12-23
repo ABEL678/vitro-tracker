@@ -327,13 +327,23 @@ SERVICE="__SERVICE__"
 DB="$REMOTE_DIR/data/vitro.db"
 NEW="$REMOTE_DIR/data/vitro.db.new"
 PREV="$REMOTE_DIR/data/vitro.db.prev"
-PY="$REMOTE_DIR/.venv/bin/python"
 export PYTHONIOENCODING=utf-8
 
 fail() { echo "ERR: $1"; exit "${2:-1}"; }
 
+# На сервере виртуальное окружение может называться .venv или venv
+# (в рабочей установке — venv/bin/python3). Ищем по порядку.
+if [ -x "$REMOTE_DIR/.venv/bin/python" ]; then
+    PY="$REMOTE_DIR/.venv/bin/python"
+elif [ -x "$REMOTE_DIR/venv/bin/python3" ]; then
+    PY="$REMOTE_DIR/venv/bin/python3"
+elif [ -x "$REMOTE_DIR/venv/bin/python" ]; then
+    PY="$REMOTE_DIR/venv/bin/python"
+else
+    fail "не найден python в $REMOTE_DIR/.venv или $REMOTE_DIR/venv" 11
+fi
+
 [ -f "$NEW" ] || fail "временный файл не найден: $NEW" 10
-[ -x "$PY" ] || fail "не найден python: $PY" 11
 [ -f "$DB" ] || fail "боевая БД не найдена: $DB" 13
 
 "$PY" - "$NEW" <<'PYCHECK'
