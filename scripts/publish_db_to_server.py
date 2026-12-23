@@ -481,14 +481,16 @@ def scp_cmd(local_db: Path, remote_file: str) -> list[str]:
 
 def run_cmd(cmd: list[str], input_text: str | None = None,
             timeout: int = 300) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        cmd,
-        input=input_text,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
+    # Передаём stdin байтами: на Windows текстовый режим добавляет CR,
+    # и серверный bash получает испорченный скрипт с \r\n.
+    data = None
+    if input_text is not None:
+        data = input_text.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
+    res = subprocess.run(cmd, input=data, capture_output=True, timeout=timeout)
+    return subprocess.CompletedProcess(
+        cmd, res.returncode,
+        (res.stdout or b"").decode("utf-8", errors="replace"),
+        (res.stderr or b"").decode("utf-8", errors="replace"),
     )
 
 
